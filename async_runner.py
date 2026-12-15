@@ -283,6 +283,50 @@ class AsyncRunner:
         for s in subjects:
             s["updated_at"] = item.updated_at
         return subjects
+    
+    async def record_assessment_scores(
+        self,
+        user_id: str,
+        subject: str,
+        topic_scores: dict[str, float],
+        attempt_id: str,
+        thread_id: str = "",
+    ) -> dict:
+        await self.init_graph()
+
+        item = await self.store.aget(
+        learner.namespace(user_id),
+        learner.PROFILE_KEY,
+    )
+
+        profile = (
+        item.value
+        if item is not None
+        else learner.empty_profile()
+    )
+
+        new_profile, events = learner.apply_assessment_scores(
+        profile=profile,
+        subject=subject,
+        topic_scores=topic_scores,
+        now=learner.today(),
+        attempt_id=attempt_id,
+    )
+
+        if new_profile != profile:
+            await self.store.aput(
+                learner.namespace(user_id),
+                learner.PROFILE_KEY,
+                new_profile,
+            )
+
+        await learner.emit_events(
+            user_id,
+            thread_id,
+            events,
+        )
+    
+        return new_profile
 
     async def get_learner_about(self, user_id: str) -> dict:
         """بخش «درباره‌ی تو»: نام، شغل، علایق، اهداف، یادداشت‌ها، آخرین جلسه."""

@@ -59,7 +59,7 @@ class AssessmentQuestion(BaseModel):
     id: str = Field(min_length=1)
     type: QuestionType
     prompt: str = Field(min_length=1)
-
+    topic: str = Field(default="",min_length=1)
     points: float = Field(default=1, gt=0)
 
     options: list[QuestionOption] = Field(default_factory=list)

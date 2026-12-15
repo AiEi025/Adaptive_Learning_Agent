@@ -256,6 +256,21 @@ class AdaptaBackend:
     # ---------------- حافظه‌ی یادگیرنده ----------------
     async def get_learner_memory(self, user_id: str) -> list:
         return await self.runner.get_learner_memory(user_id)
+    async def record_assessment_scores(
+    self,
+    user_id: str,
+    subject: str,
+    topic_scores: dict[str, float],
+    attempt_id: str,
+    thread_id: str = "",
+) -> dict:
+        return await self.runner.record_assessment_scores(
+            user_id=user_id,
+            subject=subject,
+            topic_scores=topic_scores,
+            attempt_id=attempt_id,
+            thread_id=thread_id,
+        )
 
     async def reset_learner_memory(self, user_id: str, subject: str):
         await self.runner.reset_learner_memory(user_id, subject)
@@ -1384,13 +1399,13 @@ def render_active_assessment(user):
 
             if submit_clicked:
                 updated_answers = build_updated_answers()
-            
+
                 attempt.answers = updated_answers
-            
+
                 run(
                     backend.save_assessment_attempt(attempt)
                 )
-            
+
                 with st.spinner(
                     "Evaluating your assessment..."
                 ):
@@ -1401,7 +1416,7 @@ def render_active_assessment(user):
                             user_id=user["id"],
                         )
                     )
-            
+
                 if completed_attempt.status == "completed":
                     st.success("Your assessment has been completed.")
                     st.rerun()

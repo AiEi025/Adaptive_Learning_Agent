@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timezone
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from graph.assessment import (
 from graph.assessment_engine import grade_assessment, validate_external_result
 from graph.nodes import GENERATE_LLM, get_llm
 
+logger = logging.getLogger('TOPIC')
 
 def _build_assessment_prompt(
     purpose: str,
@@ -102,6 +104,10 @@ Question design rules:
 - Write a short explanation for each question.
 - All question and option IDs must be unique.
 - Do not include any correct answer in the question prompt text.
+- Every question must include a topic field identifying the specific subject topic it assesses.
+- For whole-subject assessments, distribute questions across relevant topics and assign each question to its most relevant topic.
+- Use consistent topic names across questions so results can be grouped and scored by topic.
+- The topic field must contain only the topic name, not an explanation or a list of topics.
 
 The output must conform to the AssessmentDefinition structure.
 """
@@ -370,6 +376,56 @@ Instructions:
     ).with_structured_output(AssessmentFeedback)
 
     return await llm.ainvoke(prompt)
+
+
+def calculate_topic_scores(assessment, result) -> dict[str, float]:
+    question_map = {
+        question.id: question
+        for question in assessment.questions
+    }
+
+    topic_totals = {}
+
+    for question_result in result.question_results:
+        question = question_map.get(question_result.question_id)
+
+        if question is None:
+            raise ValueError(
+                "Assessment result contains an unknown question."
+            )
+
+        topic = (question.topic or "").strip()
+
+        if not topic:
+            continue
+
+        topic_data = topic_totals.setdefault(
+            topic,
+            {
+                "earned": 0.0,
+                "total": 0.0,
+            },
+        )
+
+        topic_data["earned"] += question_result.earned_points
+        topic_data["total"] += question_result.max_points
+
+    topic_scores = {}
+
+    for topic, data in topic_totals.items():
+        if data["total"] <= 0:
+            raise ValueError(
+                f"Invalid total points for topic: {topic}"
+            )
+
+        topic_scores[topic] = round(
+            data["earned"] / data["total"],
+            3,
+        )
+
+    return topic_scores
+
+
 async def submit_assessment_attempt(
     backend,
     attempt_id: str,
@@ -496,9 +552,36 @@ async def submit_assessment_attempt(
         result.weaknesses = weaknesses or []
         result.recommendations = recommendations or []
 
+   
     attempt.result = result
     attempt.status = "completed"
     attempt.submitted_at = datetime.now(UTC)
+    topic_scores = calculate_topic_scores(
+        assessment=assessment,
+        result=result,
+    )
+
+    logger.info(
+        "ASSESSMENT QUESTION TOPICS: %s",
+        [
+            {
+                "question_id": question.id,
+                "topic": question.topic,
+            }
+            for question in assessment.questions
+        ],
+    )
+    
+    logger.info("ASSESSMENT TOPIC SCORES: %s", topic_scores)
+    logger.info("ASSESSMENT USER ID: %s", user_id)
+    if topic_scores:
+        await backend.record_assessment_scores(
+            user_id=user_id,
+            subject=assessment.subject,
+            topic_scores=topic_scores,
+            attempt_id=attempt.id,
+            thread_id=attempt.thread_id,
+        )
 
     await backend.save_assessment_attempt(attempt)
 
