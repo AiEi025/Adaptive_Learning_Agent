@@ -40,12 +40,12 @@ logger = logging.getLogger("adapta.graph")
 # تنظیمات
 # ============================================================
 
-ROUTER_LLM = "gpt-6.1-sol"
-MEMORY_LLM = "gpt-6.1-sol"
-VALIDATION_LLM = "gpt-6.1-sol"
-GENERATE_LLM = "gpt-6.1-sol"
+ROUTER_LLM = "deepseek-v4.1-flash"
+MEMORY_LLM = "deepseek-v4.1-flash"
+VALIDATION_LLM = "deepseek-v4.1-flash"
+GENERATE_LLM = "deepseek-v4.1-flash"
 
-GENERAL_REASONING = "none"   # برای سرعت؛ اگر پاسخ‌ها سطحی بود "low" یا "high" امتحان کن
+GENERAL_REASONING = "high"   # برای سرعت؛ اگر پاسخ‌ها سطحی بود "low" یا "high" امتحان کن
 HISTORY_LIMIT = 20           # حداکثر پیام‌هایی که به مدل داده می‌شود
 TRACE_LIMIT = 1200           # حداکثر طول هر خروجی tool در prompt اعتبارسنج
 TOOL_OUTPUT_LIMIT = 12000    # حداکثر طول خروجی ابزارهای extract / crawl که به مدل داده می‌شود
@@ -163,85 +163,6 @@ For every change:
 
 Never store sensitive personal information, including health, finances, religion, political beliefs, exact location, passwords, or credentials.
 
-## SUBJECT AND TOPIC RESOLUTION — VERY IMPORTANT
-
-Before generating any subject or topic name, resolve it
-against the existing learner profile.
-
-### Subject resolution
-
-1. Inspect all existing subject keys in the learner profile.
-
-2. Compare the meaning of the requested subject with
-   existing subjects, not just the exact spelling.
-
-3. Consider:
-   - Persian and English translations
-   - Synonyms
-   - Alternative names
-   - Different word orders
-   - Singular and plural variations
-   - Common abbreviations
-
-4. Examples of equivalent subject names:
-   - English = English Language = زبان انگلیسی = انگلیسی
-   - SQL Server = SQL Server Database (when referring
-     to the same learning domain)
-
-5. If the requested subject matches an existing subject,
-   ALWAYS return the exact existing subject key.
-   Never return a translated or alternative name
-   when an existing key already represents that subject.
-
-6. If the requested subject is a subdomain or a narrower
-   area of an existing subject, keep the existing subject
-   and represent the narrower area as a topic.
-
-   Example:
-   Existing subject: English
-   Requested subject: English Grammar
-   Correct subject: English
-   Correct topic: Grammar
-
-7. Create a new subject only when the requested learning
-   domain is genuinely different from every existing subject.
-
-8. If the match is ambiguous, do not create a new subject.
-   Omit the update unless clarification is necessary.
-
-### Topic resolution
-
-1. Apply the same semantic matching rules to topics.
-2. Compare the requested topic with existing mastery keys
-   and roadmap topics.
-3. Treat translated topic names as equivalent.
-
-Examples:
-- Present simple = حال ساده
-- Present continuous = حال استمراری
-- JOIN = پیوند جداول (when referring to SQL JOIN)
-
-4. If a matching topic exists, ALWAYS return its exact
-   existing name.
-
-5. Never create duplicate topics because of language,
-   spelling, or wording differences.
-
-### Consistency across output fields
-
-Use the resolved subject consistently in:
-- changes[].subject
-- observations[].subject
-- roadmap_subject
-- session_subject
-
-Use the resolved topic consistently in:
-- observations[].topic
-- roadmap entries when applicable
-
-The existing learner profile is the source of truth
-for existing subject and topic names.
-
 ## 2. OBSERVATIONS — Evidence about learning
 
 Each observation represents evidence about one topic within one subject.
@@ -261,14 +182,8 @@ Important rules:
 - A user's claim that they know a topic is `stated_known`, not `answered_correct`.
 - A user's claim that they struggle with a topic is `stated_weak`, not `answered_wrong`.
 - Each observation must refer to exactly one topic and one subject.
-- Always apply SUBJECT AND TOPIC RESOLUTION before
-  generating subject or topic names.
-- When an existing subject or topic matches semantically,
-  use its exact existing name.
-- Never generate a new name for an existing subject
-  or topic merely because the user used another language.
-- For genuinely new topics, use concise and consistent
-  English names.
+- Prefer existing subject and topic names from the learner profile and its roadmap when they match.
+- Otherwise, use short, consistent topic names.
 - Do not create observations for vague, unrelated, or unsupported statements.
 - Do not create duplicate observations when the same evidence is already represented in the current context.
 
@@ -296,12 +211,7 @@ Create a roadmap only when all of the following conditions are met:
 1. The user explicitly wants to learn a subject.
 2. That subject does not already have a roadmap in the existing learner profile.
 3. The subject is sufficiently clear to identify.
-- Before creating a roadmap, resolve roadmap_subject
-  against existing subjects.
-- If the subject already exists, use its exact existing key.
-- Never create a duplicate roadmap for an existing subject.
-- Use consistent English topic names for newly generated
-  roadmap entries.
+
 When creating a roadmap:
 - Set `roadmap_subject` to the subject name.
 - Provide 6–12 topics in a sensible learning order.
@@ -380,7 +290,7 @@ Ensure the output is valid JSON and conforms to the expected data types. Never u
 
 @lru_cache(maxsize=1)
 def get_memory_chain():
-    llm = get_llm(MEMORY_LLM, reasoning_effort="none").with_structured_output(
+    llm = get_llm(MEMORY_LLM, reasoning_effort="medium").with_structured_output(
         learner.MemoryUpdate, method="json_mode"
     )
     return MEMORY_PROMPT | llm
@@ -501,7 +411,7 @@ async def jev_router(
 
 @lru_cache(maxsize=1)
 def get_router_chain():
-    llm = get_llm(ROUTER_LLM, reasoning_effort="none").with_structured_output(
+    llm = get_llm(ROUTER_LLM, reasoning_effort="low").with_structured_output(
         state.Router_state, method="json_mode"
     )
     return ROUTER_PROMPT | llm
@@ -777,7 +687,7 @@ Return ONLY a JSON object: {{"status": true, "feedback": ""}}""",
 
 @lru_cache(maxsize=1)
 def get_validator_chain():
-    llm = get_llm(VALIDATION_LLM, reasoning_effort="none").with_structured_output(
+    llm = get_llm(VALIDATION_LLM, reasoning_effort="high").with_structured_output(
         state.ToolValidationState, method="json_mode"
     )
     return VALIDATION_PROMPT | llm
@@ -841,21 +751,14 @@ Relationship:
 - Mention earlier sessions or goals only when useful for this message (for example a short welcome back after a break, or when a goal date is close). Never list what you know about them, and never mention "profile" or "memory".
 
 Teaching:
-- Match depth and vocabulary to the learner's level for the subject.
-- Treat "known" as topics with sufficient demonstrated mastery. Skip teaching these topics from scratch unless the learner explicitly asks for a review or explanation.
-- Treat "weak" as topics that need focused reinforcement. Identify gaps, explain the relevant concepts, and use targeted examples and exercises.
-- Treat "review_due" as previously demonstrated topics that may benefit from spaced review. Offer a brief review when relevant, without automatically repeating the entire lesson.
-- Treat "not_started" as roadmap topics for which no learning evidence has been recorded. Do not assume the learner has studied them.
-- Treat topics in "roadmap_next" that are not in "known" as possible next learning steps. Do not assume they have already been taught.
-- Do not interpret the roadmap as proof that a topic has been taught.
-- If a topic has partial evidence but is neither "known" nor "weak", briefly check the learner's understanding before deciding whether to teach it from scratch.
+- Match depth and vocabulary to the learner's level for the subject. Skip topics in "known" unless asked; take extra care with "weak" topics and "misconceptions".
 - If the learner wants to learn a subject that has no level yet, first ask 2-3 short questions to gauge what they know (or invite them to say it) before a long explanation.
-- When it fits, suggest "roadmap_next" as the next step and gently suggest a quick review for topics in "review_due".
+- When it fits, suggest "roadmap_next" as the next step, and gently suggest a quick review for topics in "review_due".
 - Explain with one concrete example. Stay focused; no long lectures unless asked.
 - After teaching, end with ONE small check question or a clear next step. Do not quiz on every message.
 - When the learner answers one of your questions, say clearly whether it is right, explain briefly, then continue at a suitable difficulty.
-- Follow language and response-style preferences; otherwise reply in the learner's language. The current message always overrides saved information. Never invent facts about the learner.
-"""
+- Follow language and response-style preferences; otherwise reply in the learner's language. The current message always overrides saved information. Never invent facts about the learner."""
+
 
 async def general_node(g_state: state.Graph_state) -> dict:
     llm = get_llm(GENERATE_LLM, reasoning_effort=GENERAL_REASONING)

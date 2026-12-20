@@ -267,7 +267,9 @@ class AssessmentRepository:
                     answers = %s,
                     result = %s,
                     submitted_at = %s
-                WHERE id = %s AND user_id = %s;
+                WHERE id = %s
+                    AND user_id = %s
+                    AND status = 'in_progress';
                 """,
                 (
                     attempt.status,

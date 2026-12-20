@@ -14,7 +14,8 @@ from graph.assessment_repository import AssessmentRepository
 load_dotenv()
 logger = logging.getLogger("adapta.runner")
 
-TITLE_LLM = "gpt-6.1-sol"
+TITLE_LLM = "deepseek-v4.1-flash"
+MAX_ITEMS = 200
 
 
 def _text(message) -> str:
@@ -283,50 +284,6 @@ class AsyncRunner:
         for s in subjects:
             s["updated_at"] = item.updated_at
         return subjects
-    
-    async def record_assessment_scores(
-        self,
-        user_id: str,
-        subject: str,
-        topic_scores: dict[str, float],
-        attempt_id: str,
-        thread_id: str = "",
-    ) -> dict:
-        await self.init_graph()
-
-        item = await self.store.aget(
-        learner.namespace(user_id),
-        learner.PROFILE_KEY,
-    )
-
-        profile = (
-        item.value
-        if item is not None
-        else learner.empty_profile()
-    )
-
-        new_profile, events = learner.apply_assessment_scores(
-        profile=profile,
-        subject=subject,
-        topic_scores=topic_scores,
-        now=learner.today(),
-        attempt_id=attempt_id,
-    )
-
-        if new_profile != profile:
-            await self.store.aput(
-                learner.namespace(user_id),
-                learner.PROFILE_KEY,
-                new_profile,
-            )
-
-        await learner.emit_events(
-            user_id,
-            thread_id,
-            events,
-        )
-    
-        return new_profile
 
     async def get_learner_about(self, user_id: str) -> dict:
         """بخش «درباره‌ی تو»: نام، شغل، علایق، اهداف، یادداشت‌ها، آخرین جلسه."""
@@ -348,6 +305,176 @@ class AsyncRunner:
                 "DELETE FROM learning_events WHERE user_id = %s AND subject = %s",
                 (user_id, subject),
             )
+    
+    
+    
+    async def record_assessment_mastery(
+        self,
+        user_id: str,
+        assessment,
+        result,
+        attempt_id: str,
+        thread_id: str = "",
+    ):
+        """انتقال نتیجه سؤال‌های آزمون به حافظه تسلط زبان‌آموز."""
+        await self.init_graph()
+
+        item = await self.store.aget(
+            learner.namespace(user_id),
+            learner.PROFILE_KEY,
+        )
+
+        profile = learner.migrate(
+            item.value if item is not None else None
+        )
+        
+        if not attempt_id:
+            raise ValueError("Assessment attempt ID is required.")
+
+        processed_attempts = profile.get(
+            "processed_assessment_attempts",
+            [],
+        )
+
+        if attempt_id in processed_attempts:
+            logger.info(
+                "Assessment attempt %s was already synced to learner memory.",
+                attempt_id,
+            )
+            return True
+
+        # یکسان‌سازی نام درس برای تطبیق فارسی و انگلیسی
+        def normalize_subject(value: str) -> str:
+            value = (value or "").strip().casefold()
+            value = value.replace("ي", "ی").replace("ك", "ک")
+            return " ".join(value.split())
+
+        subject_aliases = {
+            "english",
+            "انگلیسی",
+            "زبان انگلیسی",
+        }
+
+        requested_subject = normalize_subject(assessment.subject)
+
+        subject_key = next(
+            (
+                name
+                for name in profile["subjects"]
+                if normalize_subject(name) == requested_subject
+            ),
+            None,
+        )
+
+        if subject_key is None and requested_subject in subject_aliases:
+            subject_key = next(
+                (
+                    name
+                    for name in profile["subjects"]
+                    if normalize_subject(name) in subject_aliases
+                ),
+                None,
+            )
+
+        if subject_key is None:
+            subject_key = assessment.subject.strip()
+
+        question_map = {
+            question.id: question
+            for question in assessment.questions
+        }
+
+        observations = []
+
+        for question_result in result.question_results:
+            question = question_map.get(question_result.question_id)
+
+            if question is None:
+                logger.warning(
+                    "Assessment result references unknown question: %s",
+                    question_result.question_id,
+                )
+                continue
+
+            topic = (getattr(question, "topic", "") or "").strip()
+
+            if not topic:
+                logger.warning(
+                    "Question %s has no topic; mastery update skipped.",
+                    question.id,
+                )
+                continue
+
+            if question_result.is_correct is None:
+                logger.warning(
+                    "Question %s has no correctness value; mastery update skipped.",
+                    question.id,
+                )
+                continue
+
+            observations.append(
+                learner.Observation(
+                    subject=subject_key,
+                    topic=topic,
+                    kind=(
+                        "answered_correct"
+                        if question_result.is_correct
+                        else "answered_wrong"
+                    ),
+                    difficulty="medium",
+                )
+            )
+
+        if not observations:
+            logger.warning(
+                "No valid observations found for assessment %s.",
+                assessment.id,
+            )
+            return False
+
+        update = learner.MemoryUpdate(
+            observations=observations,
+        )
+
+        updated_profile, events = learner.apply_update(
+            profile,
+            update,
+            learner.today(),
+        )
+        
+        updated_profile.setdefault(
+            "processed_assessment_attempts",
+            [],
+        )
+
+        updated_profile["processed_assessment_attempts"].append(
+            attempt_id
+        )
+
+        updated_profile["processed_assessment_attempts"] = (
+            updated_profile["processed_assessment_attempts"][-MAX_ITEMS:]
+        )
+
+        await self.store.aput(
+            learner.namespace(user_id),
+            learner.PROFILE_KEY,
+            updated_profile,
+        )
+
+        await learner.emit_events(
+            user_id,
+            thread_id,
+            events,
+        )
+
+        logger.info(
+            "Recorded %s assessment observations for user %s.",
+            len(observations),
+            user_id,
+        )
+
+        return True
+
         # ============================================================
     # Assessment: آزمون‌ها و تلاش‌های کاربران
     # ============================================================
@@ -385,6 +512,35 @@ class AsyncRunner:
         """ذخیره پاسخ‌ها یا نتیجه نهایی آزمون."""
         await self.init_graph()
         return await self.assessment_repository.save_attempt(attempt)
+
+    async def get_dashboard_data(self, user_id: str) -> dict:
+        """داده‌های گزارش داشبورد را فقط برای کاربر واردشده می‌خواند."""
+        await self.init_graph()
+        async with self._graph_pool.connection() as conn:
+            attempts_cur = await conn.execute("""
+                SELECT
+                    aa.id, aa.assessment_id, aa.status, aa.answers, aa.result,
+                    aa.started_at, aa.submitted_at,
+                    a.subject, a.topic, a.purpose, a.definition->>'title' AS title, a.definition
+                FROM assessment_attempts AS aa
+                LEFT JOIN assessments AS a ON a.id = aa.assessment_id
+                WHERE aa.user_id = %s
+                ORDER BY COALESCE(aa.submitted_at, aa.started_at) DESC
+                LIMIT 100;
+            """, (str(user_id),))
+            attempts = await attempts_cur.fetchall()
+
+            events_cur = await conn.execute("""
+                SELECT thread_id, subject, topic, kind, correct, difficulty,
+                       mastery_after, created_at
+                FROM learning_events
+                WHERE user_id = %s
+                ORDER BY created_at DESC
+                LIMIT 500;
+            """, (str(user_id),))
+            events = await events_cur.fetchall()
+
+        return {"attempts": attempts, "events": events}
 
     async def get_assessment_history(
         self,

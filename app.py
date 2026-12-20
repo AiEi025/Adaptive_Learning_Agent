@@ -235,6 +235,23 @@ class AdaptaBackend:
 
     async def update_chat_activity(self, user_id: str, thread_id: str):
         await self.chat_sessions.update_chat_activity(user_id, thread_id)
+    
+    
+    async def record_assessment_mastery(
+        self,
+        user_id: str,
+        assessment,
+        result,
+        attempt_id: str,
+        thread_id: str = "",
+    ):
+        return await self.runner.record_assessment_mastery(
+            user_id=user_id,
+            assessment=assessment,
+            result=result,
+            attempt_id=attempt_id,
+            thread_id=thread_id,
+        )
 
     async def delete_chat(self, user_id: str, thread_id: str):
         # حذف نرم از chat_sessions؛ فقط اگر گفتگو مال همین کاربر بود checkpointها هم پاک می‌شوند
@@ -256,21 +273,6 @@ class AdaptaBackend:
     # ---------------- حافظه‌ی یادگیرنده ----------------
     async def get_learner_memory(self, user_id: str) -> list:
         return await self.runner.get_learner_memory(user_id)
-    async def record_assessment_scores(
-    self,
-    user_id: str,
-    subject: str,
-    topic_scores: dict[str, float],
-    attempt_id: str,
-    thread_id: str = "",
-) -> dict:
-        return await self.runner.record_assessment_scores(
-            user_id=user_id,
-            subject=subject,
-            topic_scores=topic_scores,
-            attempt_id=attempt_id,
-            thread_id=thread_id,
-        )
 
     async def reset_learner_memory(self, user_id: str, subject: str):
         await self.runner.reset_learner_memory(user_id, subject)
@@ -302,6 +304,11 @@ class AdaptaBackend:
             assessment_id=assessment_id,
             limit=limit,
         )
+
+    async def get_dashboard_data(self, user_id: str) -> dict:
+        data = await self.runner.get_dashboard_data(user_id)
+        data["chats"] = await self.chat_sessions.list_chats(user_id)
+        return data
 
 # @st.cache_resource
 # def get_file_manager():
@@ -937,13 +944,13 @@ def render_sidebar(user):
             st.session_state.view = "dashboard"
             st.rerun()
         
-        if st.button(
-        "آزمون‌ها",
-        icon=":material/quiz:",
-        use_container_width=True,
-        key="nav_assessment",
-        type="primary" if st.session_state.view == "assessment" else "secondary",
-        ):
+        # if st.button(
+        # "آزمون‌ها",
+        # icon=":material/quiz:",
+        # use_container_width=True,
+        # key="nav_assessment",
+        # type="primary" if st.session_state.view == "assessment" else "secondary",
+        # ):
             # st.session_state.view = "assessment"
             st.rerun()
 
@@ -1207,7 +1214,17 @@ def render_active_assessment(user):
         if assessment is None or attempt is None:
             st.error("The assessment could not be loaded.")
             return
-
+        
+        
+        logger.info(
+        "ASSESSMENT DEBUG: id=%s status=%s result=%s answers=%s",
+        attempt.id,
+        attempt.status,
+        attempt.result,
+        len(attempt.answers),
+            )
+        
+        
         if attempt.status == "completed":
             render_assessment_result(assessment, attempt)
             return
@@ -1390,36 +1407,25 @@ def render_active_assessment(user):
 
         if submit_clicked:
             updated_answers = build_updated_answers()
-
             attempt.answers = updated_answers
 
+            # ذخیره پاسخ‌ها پیش از ارزیابی
             run(
                 backend.save_assessment_attempt(attempt)
             )
 
-            if submit_clicked:
-                updated_answers = build_updated_answers()
-
-                attempt.answers = updated_answers
-
-                run(
-                    backend.save_assessment_attempt(attempt)
+            with st.spinner("Evaluating your assessment..."):
+                completed_attempt = run(
+                    submit_assessment_attempt(
+                        backend=backend,
+                        attempt_id=attempt_id,
+                        user_id=user["id"],
+                    )
                 )
 
-                with st.spinner(
-                    "Evaluating your assessment..."
-                ):
-                    completed_attempt = run(
-                        submit_assessment_attempt(
-                            backend=backend,
-                            attempt_id=attempt_id,
-                            user_id=user["id"],
-                        )
-                    )
-
-                if completed_attempt.status == "completed":
-                    st.success("Your assessment has been completed.")
-                    st.rerun()
+            if completed_attempt.status == "completed":
+                st.success("Your assessment has been completed.")
+                st.rerun()
 
     except Exception as exc:
         logger.exception(
@@ -1713,12 +1719,228 @@ def render_profile(user):
         logout()
 
 
-def render_dashboard():
-    st.markdown("### داشبورد")
-    st.info("نمودار پیشرفت و تسلط هر موضوع به‌زودی اینجا اضافه می‌شود.")
-    if st.button("بازگشت به گفتگو", icon=":material/arrow_back:", key="dash_back"):
-        st.session_state.view = "chat"
-        st.rerun()
+def _dashboard_value(value, default="—"):
+    return value if value not in (None, "") else default
+
+
+def _dashboard_percent(value):
+    try:
+        number = float(value)
+        return f"{number:.1f}%"
+    except (TypeError, ValueError):
+        return "—"
+
+
+
+def render_dashboard(user):
+    import pandas as pd
+    import plotly.express as px
+    import plotly.graph_objects as go
+    from datetime import datetime
+
+    # تزریق استایل‌های مدرن مشابه الگو
+    st.markdown("""
+    <style>
+    .block-container { padding-top: 1rem; max-width: 1400px; }
+    .main-header { font-size: 1.9rem; font-weight: 800; color: #1E3A8A; margin: 0; }
+    .sub-header { font-size: 0.9rem; color: #6B7280; margin-bottom: 1rem; }
+    div[data-testid="stMetric"] { background: linear-gradient(135deg,#F8FAFC,#EFF6FF);
+        padding: 14px 16px; border-radius: 12px; border: 1px solid #E5E7EB; }
+    div[data-testid="stMetricLabel"] { font-size: 0.85rem !important; color: #6B7280 !important; }
+    div[data-testid="stMetricValue"] { font-size: 1.7rem !important; color: #1E293B !important; font-weight: 700 !important; }
+    .stTabs [data-baseweb="tab-list"] { gap: 6px; border-bottom: 2px solid #E5E7EB; }
+    .stTabs [data-baseweb="tab"] { padding: 10px 20px; border-radius: 8px 8px 0 0; font-weight: 600; }
+    .stTabs [aria-selected="true"] { background: #EFF6FF; color: #1E40AF; }
+    </style>
+    """, unsafe_allow_html=True)
+
+    st.markdown('<div class="main-header">🎓 داشبورد هوشمند یادگیری و تحلیل تطبیقی</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header">گزارش جامع عملکرد، تحلیل نمرات، روند پیشرفت و ریزپاسخ‌های آزمون‌ها</div>', unsafe_allow_html=True)
+
+    user_id = user.get("id") or user.get("username")
+    if not user_id:
+        st.warning("⚠️ اطلاعات کاربر نامعتبر است.")
+        return
+
+    # دریافت تلاش‌های آزمون کاربر از دیتابیس
+    try:
+        attempts = st.session_state.get("backend").list_attempts(user_id, limit=100)
+    except Exception as e:
+        attempts = []
+
+    # استخراج و پردازش داده‌ها برای تحلیل
+    scores = []
+    total_correct = 0
+    total_questions_answered = 0
+    trend_data = []
+    strengths_all = []
+    weaknesses_all = []
+
+    for a in attempts:
+        submitted = getattr(a, "submitted_at", None) or (a.get("submitted_at") if isinstance(a, dict) else None)
+        res = a.result if hasattr(a, "result") else (a.get("result") if isinstance(a, dict) else None)
+        
+        score = 0.0
+        if res:
+            if isinstance(res, dict):
+                score = float(res.get("score_percent", 0) or 0)
+                q_results = res.get("question_results", [])
+                s_list = res.get("strengths", [])
+                w_list = res.get("weaknesses", [])
+                if s_list: strengths_all.extend(s_list)
+                if w_list: weaknesses_all.extend(w_list)
+                
+                for qr in q_results:
+                    total_questions_answered += 1
+                    if isinstance(qr, dict) and (qr.get("is_correct") or (qr.get("earned_points", 0) >= qr.get("total_points", 1))):
+                        total_correct += 1
+            else:
+                score = float(getattr(res, "score_percent", 0) or 0)
+                q_results = getattr(res, "question_results", [])
+                s_list = getattr(res, "strengths", [])
+                w_list = getattr(res, "weaknesses", [])
+                if s_list: strengths_all.extend(s_list)
+                if w_list: weaknesses_all.extend(w_list)
+                
+                if q_results:
+                    for qr in q_results:
+                        total_questions_answered += 1
+                        if getattr(qr, "is_correct", False) or (getattr(qr, "earned_points", 0) >= getattr(qr, "total_points", 1)):
+                            total_correct += 1
+
+        scores.append(score)
+        trend_data.append({
+            "date": pd.to_datetime(submitted) if submitted else datetime.now(),
+            "score": score,
+            "assessment_id": getattr(a, "assessment_id", "آزمون")
+        })
+
+    avg_score = sum(scores) / len(scores) if scores else 0.0
+    max_score = max(scores) if scores else 0.0
+    accuracy_pct = (total_correct / total_questions_answered * 100) if total_questions_answered > 0 else 0.0
+    total_attempts = len(attempts)
+
+    # متریک‌های کلیدی (KPIs)
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("📊 میانگین نمره", f"{avg_score:.1f}%", f"بالاترین: {max_score:.1f}%")
+    c2.metric("🎯 دقت پاسخ‌گویی", f"{accuracy_pct:.1f}%", f"درست: {total_correct}/{total_questions_answered}")
+    c3.metric("📝 کل آزمون‌ها", f"{total_attempts}")
+    raw_msgs = st.session_state.get("messages", [])
+    chat_count = len(raw_msgs) if isinstance(raw_msgs, (list, tuple)) else 0
+    c4.metric("💬 تعاملات چت", f"{chat_count} پیام")
+    c5.metric("🔥 وضعیت فعالیت", "فعال و پویا")
+
+    st.divider()
+
+    # زبانه‌ها (Tabs) اصلی داشبورد
+    tab1, tab2, tab3, tab4 = st.tabs(["📈 روند پیشرفت و نمرات", "🎯 تحلیل صحت و ریزپاسخ‌ها", "💡 نقاط قوت و ضعف", "📚 جلسات و رویدادها"])
+
+    # ============ TAB 1: روند پیشرفت ============
+    with tab1:
+        col_l, col_r = st.columns([1.5, 1])
+        with col_l:
+            st.subheader("📈 روند تغییرات نمرات آزمون‌ها در طول زمان")
+            if trend_data:
+                df_trend = pd.DataFrame(trend_data).sort_values("date")
+                fig = px.line(df_trend, x="date", y="score", markers=True, title="تاریخچه نمرات")
+                fig.update_traces(
+                    line=dict(color="#3B82F6", width=2.5), 
+                    marker=dict(size=8, color="#1D4ED8"),
+                    hovertemplate="<b>تاریخ:</b> %{x|%Y-%m-%d %H:%M}<br><b>نمره:</b> %{y:.1f}%<extra></extra>"
+                )
+                fig.update_layout(height=360, margin=dict(t=30, b=10, l=10, r=10), yaxis=dict(range=[0, 105]), xaxis_title=None, yaxis_title="درصد نمره")
+                st.plotly_chart(fig, use_container_width=True)
+            else:
+                st.info("هنوز داده‌ای برای نمایش روند نمرات ثبت نشده است.")
+
+        with col_r:
+            st.subheader("📊 توزیع عملکرد کلی")
+            incorrect_count = total_questions_answered - total_correct
+            if total_questions_answered > 0:
+                fig_pie = px.pie(
+                    names=["پاسخ‌های صحیح", "پاسخ‌های نیازمند مرور"],
+                    values=[total_correct, incorrect_count],
+                    hole=0.4,
+                    color_discrete_sequence=["#10B981", "#EF4444"]
+                )
+                fig_pie.update_layout(height=360, margin=dict(t=30, b=10, l=10, r=10))
+                st.plotly_chart(fig_pie, use_container_width=True)
+            else:
+                st.caption("اطلاعات کافی برای رسم نمودار توزیع وجود ندارد.")
+
+    # ============ TAB 2: ریزپاسخ‌ها ============
+    with tab2:
+        st.subheader("🔍 بررسی دقیق سؤالات و بازخورد مربی")
+        if attempts:
+            attempt_options = {f"آزمون {getattr(a, 'id', 'تلاش')} (تاریخ: {str(getattr(a, 'submitted_at', ''))[:19]})": a for a in attempts}
+            selected_label = st.selectbox("انتخاب تلاش آزمون برای مشاهده ریزپاسخ‌ها:", list(attempt_options.keys()))
+            selected_attempt = attempt_options[selected_label]
+
+            res = selected_attempt.result if hasattr(selected_attempt, "result") else (selected_attempt.get("result") if isinstance(selected_attempt, dict) else None)
+            if res:
+                q_results = res.get("question_results", []) if isinstance(res, dict) else getattr(res, "question_results", [])
+                summary_text = res.get("summary", "") if isinstance(res, dict) else getattr(res, "summary", "")
+                
+                if summary_text:
+                    st.info(f"**ارزیابی کلی مربی هوشمند:** {summary_text}")
+
+                st.markdown("#### ریزپرسش‌های آزمون:")
+                for idx, qr in enumerate(q_results, 1):
+                    if isinstance(qr, dict):
+                        qid = qr.get("question_id", f"سؤال {idx}")
+                        earned = qr.get("earned_points", 0)
+                        total = qr.get("total_points", 1)
+                        feedback = qr.get("feedback", "توضیحی ثبت نشده است.")
+                        is_corr = qr.get("is_correct", earned >= total)
+                    else:
+                        qid = getattr(qr, "question_id", f"سؤال {idx}")
+                        earned = getattr(qr, "earned_points", 0)
+                        total = getattr(qr, "total_points", 1)
+                        feedback = getattr(qr, "feedback", "توضیحی ثبت نشده است.")
+                        is_corr = getattr(qr, "is_correct", earned >= total)
+
+                    status_icon = "✅ صحیح" if is_corr else "❌ نادرست"
+                    with st.expander(f"سؤال {idx} ({qid}) — {status_icon} [امتیاز کسب‌شده: {earned} از {total}]"):
+                        st.markdown(f"**بازخورد تخصصی:** {feedback}")
+            else:
+                st.warning("نتیجه‌ای برای این تلاش ثبت نشده است.")
+        else:
+            st.caption("هیچ آزمونی یافت نشد.")
+
+    # ============ TAB 3: نقاط قوت و ضعف ============
+    with tab3:
+        st.subheader("💡 تحلیل هوشمند نقاط قوت و حوزه‌های نیازمند تمرکز")
+        col_s, col_w = st.columns(2)
+        with col_s:
+            st.markdown("#### ✅ نقاط قوت برجسته")
+            if strengths_all:
+                for item in set(strengths_all[:15]):
+                    st.markdown(f"- {item}")
+            else:
+                st.caption("هنوز نقطه قوتی ثبت نشده است.")
+
+        with col_w:
+            st.markdown("#### ⚠️ نیازمند تمرکز و مرور بیشتر")
+            if weaknesses_all:
+                for item in set(weaknesses_all[:15]):
+                    st.markdown(f"- {item}")
+            else:
+                st.caption("موردی ثبت نشده است.")
+
+    # ============ TAB 4: جلسات و رویدادها ============
+    with tab4:
+        st.subheader("📚 سوابق تعاملات چت و لاگ‌های حافظه")
+        st.markdown("تاریخچه پیام‌ها و تعاملات شما با مربی هوشمند:")
+        if isinstance(raw_msgs, (list, tuple)) and raw_msgs:
+            for m in raw_msgs[-15:]:
+                if isinstance(m, dict):
+                    role_label = "کاربر (سیدحسین)" if m.get("role") == "user" else "مربی هوشمند"
+                    st.markdown(f"**{role_label}:** {str(m.get('content', ''))[:200]}...")
+        else:
+            st.caption("هیچ پیامی در سوابق فعال چت یافت نشد.")
+
+
+
 
 
 def render_app(user):
@@ -1745,7 +1967,7 @@ def render_app(user):
         render_profile(user)
     
     elif view == "dashboard":
-        render_dashboard()
+        render_dashboard(user)
     
     else:
         render_chat(user)
