@@ -514,16 +514,51 @@ class AsyncRunner:
         return await self.assessment_repository.save_attempt(attempt)
 
     async def get_dashboard_data(self, user_id: str) -> dict:
-        """داده‌های گزارش داشبورد را فقط برای کاربر واردشده می‌خواند."""
+        """داده‌های گزارش داشبورد را فقط برای کاربر واردشده می‌خواند.
+
+        مدت هر تلاش از اختلاف started_at و submitted_at محاسبه می‌شود.
+        تلاش‌های ناقص نیز در خروجی باقی می‌مانند، اما duration آن‌ها None است.
+        """
         await self.init_graph()
+
         async with self._graph_pool.connection() as conn:
             attempts_cur = await conn.execute("""
                 SELECT
-                    aa.id, aa.assessment_id, aa.status, aa.answers, aa.result,
-                    aa.started_at, aa.submitted_at,
-                    a.subject, a.topic, a.purpose, a.definition->>'title' AS title, a.definition
+                    aa.id,
+                    aa.assessment_id,
+                    aa.status,
+                    aa.answers,
+                    aa.result,
+                    aa.started_at,
+                    aa.submitted_at,
+
+                    CASE
+                        WHEN aa.started_at IS NOT NULL
+                         AND aa.submitted_at IS NOT NULL
+                         AND aa.submitted_at >= aa.started_at
+                        THEN aa.submitted_at - aa.started_at
+                        ELSE NULL
+                    END AS duration,
+
+                    CASE
+                        WHEN aa.started_at IS NOT NULL
+                         AND aa.submitted_at IS NOT NULL
+                         AND aa.submitted_at >= aa.started_at
+                        THEN EXTRACT(
+                            EPOCH FROM (aa.submitted_at - aa.started_at)
+                        )
+                        ELSE NULL
+                    END AS duration_seconds,
+
+                    a.subject,
+                    a.topic,
+                    a.purpose,
+                    a.definition->>'title' AS title,
+                    a.definition
+
                 FROM assessment_attempts AS aa
-                LEFT JOIN assessments AS a ON a.id = aa.assessment_id
+                LEFT JOIN assessments AS a
+                    ON a.id = aa.assessment_id
                 WHERE aa.user_id = %s
                 ORDER BY COALESCE(aa.submitted_at, aa.started_at) DESC
                 LIMIT 100;
@@ -531,8 +566,15 @@ class AsyncRunner:
             attempts = await attempts_cur.fetchall()
 
             events_cur = await conn.execute("""
-                SELECT thread_id, subject, topic, kind, correct, difficulty,
-                       mastery_after, created_at
+                SELECT
+                    thread_id,
+                    subject,
+                    topic,
+                    kind,
+                    correct,
+                    difficulty,
+                    mastery_after,
+                    created_at
                 FROM learning_events
                 WHERE user_id = %s
                 ORDER BY created_at DESC
@@ -540,7 +582,10 @@ class AsyncRunner:
             """, (str(user_id),))
             events = await events_cur.fetchall()
 
-        return {"attempts": attempts, "events": events}
+        return {
+            "attempts": attempts,
+            "events": events,
+        }
 
     async def get_assessment_history(
         self,

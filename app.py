@@ -1733,212 +1733,1826 @@ def _dashboard_percent(value):
 
 
 def render_dashboard(user):
+    import json
     import pandas as pd
     import plotly.express as px
     import plotly.graph_objects as go
-    from datetime import datetime
 
-    # تزریق استایل‌های مدرن مشابه الگو
+    # =========================================================
+    # 1. CONFIGURATION & THEME
+    # =========================================================
+
     st.markdown("""
     <style>
-    .block-container { padding-top: 1rem; max-width: 1400px; }
-    .main-header { font-size: 1.9rem; font-weight: 800; color: #1E3A8A; margin: 0; }
-    .sub-header { font-size: 0.9rem; color: #6B7280; margin-bottom: 1rem; }
-    div[data-testid="stMetric"] { background: linear-gradient(135deg,#F8FAFC,#EFF6FF);
-        padding: 14px 16px; border-radius: 12px; border: 1px solid #E5E7EB; }
-    div[data-testid="stMetricLabel"] { font-size: 0.85rem !important; color: #6B7280 !important; }
-    div[data-testid="stMetricValue"] { font-size: 1.7rem !important; color: #1E293B !important; font-weight: 700 !important; }
-    .stTabs [data-baseweb="tab-list"] { gap: 6px; border-bottom: 2px solid #E5E7EB; }
-    .stTabs [data-baseweb="tab"] { padding: 10px 20px; border-radius: 8px 8px 0 0; font-weight: 600; }
-    .stTabs [aria-selected="true"] { background: #EFF6FF; color: #1E40AF; }
+    .dashboard-header {
+        direction: rtl;
+        text-align: right;
+        padding: 8px 0 20px 0;
+    }
+    .dashboard-header h2 {
+        font-size: 25px;
+        font-weight: 800;
+        margin-bottom: 5px;
+    }
+    .dashboard-header p {
+        color: var(--text-color);
+        opacity: .65;
+        font-size: 13px;
+        margin: 0;
+    }
+    .section-heading {
+        direction: rtl;
+        text-align: right;
+        font-size: 18px;
+        font-weight: 750;
+        margin: 12px 0 15px 0;
+    }
+    .dashboard-card {
+        direction: rtl;
+        text-align: right;
+        padding: 17px;
+        border: 1px solid rgba(128,128,128,.20);
+        border-radius: 13px;
+        background: var(--secondary-background-color);
+        min-height: 110px;
+    }
+    .dashboard-card-label {
+        font-size: 12px;
+        opacity: .7;
+        margin-bottom: 12px;
+    }
+    .dashboard-card-value {
+        font-size: 25px;
+        font-weight: 800;
+        line-height: 1.4;
+    }
+    .dashboard-card-caption {
+        font-size: 11px;
+        opacity: .6;
+        margin-top: 5px;
+    }
+    .dashboard-subtitle {
+        font-size: 12px;
+        opacity: .65;
+        margin-top: 3px;
+    }
+    .dashboard-question {
+        direction: rtl;
+        text-align: right;
+        padding: 13px 15px;
+        border: 1px solid rgba(128,128,128,.18);
+        border-radius: 10px;
+        margin-bottom: 9px;
+        background: var(--secondary-background-color);
+    }
+    .dashboard-muted {
+        font-size: 12px;
+        opacity: .65;
+    }
+    div[data-testid="stTabs"] button {
+        font-weight: 650;
+    }
+    div[data-testid="stMetric"] {
+        direction: rtl;
+        text-align: right;
+    }
     </style>
     """, unsafe_allow_html=True)
 
-    st.markdown('<div class="main-header">🎓 داشبورد هوشمند یادگیری و تحلیل تطبیقی</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header">گزارش جامع عملکرد، تحلیل نمرات، روند پیشرفت و ریزپاسخ‌های آزمون‌ها</div>', unsafe_allow_html=True)
+    # =========================================================
+    # 2. DATA ACCESS
+    # =========================================================
 
-    user_id = user.get("id") or user.get("username")
-    if not user_id:
-        st.warning("⚠️ اطلاعات کاربر نامعتبر است.")
+    st.markdown("""
+    <div class="dashboard-header">
+        <h2>داشبورد یادگیری</h2>
+        <p>نمای کلی عملکرد تحصیلی، فعالیت‌ها و مسیر پیشرفت شما</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    try:
+        data = run(backend.get_dashboard_data(user["id"]))
+    except Exception:
+        show_db_error()
         return
 
-    # دریافت تلاش‌های آزمون کاربر از دیتابیس
-    try:
-        attempts = st.session_state.get("backend").list_attempts(user_id, limit=100)
-    except Exception as e:
-        attempts = []
+    attempts = data.get("attempts", []) or []
+    events = data.get("events", []) or []
+    chats = data.get("chats", []) or []
 
-    # استخراج و پردازش داده‌ها برای تحلیل
-    scores = []
-    total_correct = 0
-    total_questions_answered = 0
-    trend_data = []
-    strengths_all = []
-    weaknesses_all = []
+    completed = [
+        item for item in attempts
+        if item.get("status") == "completed"
+        and isinstance(item.get("result"), dict)
+    ]
 
-    for a in attempts:
-        submitted = getattr(a, "submitted_at", None) or (a.get("submitted_at") if isinstance(a, dict) else None)
-        res = a.result if hasattr(a, "result") else (a.get("result") if isinstance(a, dict) else None)
-        
-        score = 0.0
-        if res:
-            if isinstance(res, dict):
-                score = float(res.get("score_percent", 0) or 0)
-                q_results = res.get("question_results", [])
-                s_list = res.get("strengths", [])
-                w_list = res.get("weaknesses", [])
-                if s_list: strengths_all.extend(s_list)
-                if w_list: weaknesses_all.extend(w_list)
-                
-                for qr in q_results:
-                    total_questions_answered += 1
-                    if isinstance(qr, dict) and (qr.get("is_correct") or (qr.get("earned_points", 0) >= qr.get("total_points", 1))):
-                        total_correct += 1
-            else:
-                score = float(getattr(res, "score_percent", 0) or 0)
-                q_results = getattr(res, "question_results", [])
-                s_list = getattr(res, "strengths", [])
-                w_list = getattr(res, "weaknesses", [])
-                if s_list: strengths_all.extend(s_list)
-                if w_list: weaknesses_all.extend(w_list)
-                
-                if q_results:
-                    for qr in q_results:
-                        total_questions_answered += 1
-                        if getattr(qr, "is_correct", False) or (getattr(qr, "earned_points", 0) >= getattr(qr, "total_points", 1)):
-                            total_correct += 1
+    # =========================================================
+    # 3. HELPER FUNCTIONS
+    # =========================================================
 
-        scores.append(score)
-        trend_data.append({
-            "date": pd.to_datetime(submitted) if submitted else datetime.now(),
-            "score": score,
-            "assessment_id": getattr(a, "assessment_id", "آزمون")
+    def get_score(item):
+        result = item.get("result") or {}
+
+        value = result.get(
+            "score_percent",
+            result.get("score", result.get("percentage"))
+        )
+
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def get_questions(item):
+        result = item.get("result") or {}
+        return result.get("question_results") or []
+
+    def get_correct_count(item):
+        return sum(
+            1 for question in get_questions(item)
+            if question.get("is_correct") is True
+            or question.get("correct") is True
+        )
+
+    def get_answer_stats():
+        correct = 0
+        incorrect = 0
+        unknown = 0
+
+        for item in completed:
+            for question in get_questions(item):
+                value = question.get(
+                    "is_correct",
+                    question.get("correct")
+                )
+
+                if value is True:
+                    correct += 1
+                elif value is False:
+                    incorrect += 1
+                else:
+                    unknown += 1
+
+        return correct, incorrect, unknown
+
+    def format_date(value):
+        if not value:
+            return "—"
+
+        if hasattr(value, "strftime"):
+            return value.strftime("%Y-%m-%d %H:%M")
+
+        return str(value)
+
+    def get_duration_seconds(item):
+        value = item.get("duration_seconds")
+
+        try:
+            if value is None:
+                return None
+
+            seconds = float(value)
+
+            if seconds < 0:
+                return None
+
+            return seconds
+
+        except (TypeError, ValueError):
+            return None
+
+    def format_duration(seconds):
+        if seconds is None:
+            return "ثبت نشده"
+
+        total_seconds = int(round(seconds))
+
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds_part = divmod(remainder, 60)
+
+        parts = []
+
+        if hours:
+            parts.append(f"{hours} ساعت")
+
+        if minutes:
+            parts.append(f"{minutes} دقیقه")
+
+        if seconds_part or not parts:
+            parts.append(f"{seconds_part} ثانیه")
+
+        return " و ".join(parts)
+
+    def get_purpose(item):
+        purpose = str(item.get("purpose") or "").strip()
+        purpose = (
+            purpose.casefold()
+            .replace("-", "_")
+            .replace(" ", "_")
+        )
+
+        if purpose == "placement":
+            return "تعیین سطح"
+
+        if purpose == "learning":
+            return "آزمون یادگیری"
+
+        return "سایر آزمون‌ها"
+
+    def card(label, value, caption, icon, color):
+        st.markdown(f"""
+        <div class="dashboard-card">
+            <div class="dashboard-card-label">
+                {icon} &nbsp; {label}
+            </div>
+            <div class="dashboard-card-value" style="color:{color}">
+                {value}
+            </div>
+            <div class="dashboard-card-caption">
+                {caption}
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    def section(title, subtitle=None):
+        st.markdown(
+            f'<div class="section-heading">{title}</div>',
+            unsafe_allow_html=True
+        )
+
+        if subtitle:
+            st.caption(subtitle)
+
+    def empty_state(
+        message="هنوز اطلاعات کافی برای نمایش این بخش ثبت نشده است."
+    ):
+        st.info(message)
+
+    def chart_layout(fig, height=320):
+        fig.update_layout(
+            height=height,
+            margin=dict(l=20, r=20, t=30, b=20),
+            font=dict(
+                family="Vazirmatn, Tahoma, sans-serif",
+                size=12
+            ),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            hoverlabel=dict(font_size=12),
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.02,
+                xanchor="right",
+                x=1
+            )
+        )
+
+        fig.update_xaxes(showgrid=False, zeroline=False)
+        fig.update_yaxes(
+            gridcolor="rgba(128,128,128,.15)",
+            zeroline=False
+        )
+
+        return fig
+
+    # =========================================================
+    # 4. GLOBAL METRICS
+    # =========================================================
+
+    scores = [
+        score
+        for item in completed
+        if (score := get_score(item)) is not None
+    ]
+
+    average_score = (
+        sum(scores) / len(scores)
+        if scores else None
+    )
+
+    subjects = {
+        item.get("subject")
+        for item in completed
+        if item.get("subject")
+    }
+
+    correct, incorrect, unknown = get_answer_stats()
+    total_questions = correct + incorrect + unknown
+
+    # =========================================================
+    # 5. DURATION METRICS
+    # =========================================================
+
+    duration_records = []
+
+    for item in completed:
+        seconds = get_duration_seconds(item)
+
+        if seconds is None:
+            continue
+
+        duration_records.append({
+            "item": item,
+            "seconds": seconds,
+            "purpose": get_purpose(item),
+            "subject": item.get("subject") or "نامشخص",
+            "title": (
+                item.get("title")
+                or item.get("subject")
+                or "آزمون بدون عنوان"
+            ),
+            "date": (
+                item.get("submitted_at")
+                or item.get("started_at")
+            ),
         })
 
-    avg_score = sum(scores) / len(scores) if scores else 0.0
-    max_score = max(scores) if scores else 0.0
-    accuracy_pct = (total_correct / total_questions_answered * 100) if total_questions_answered > 0 else 0.0
-    total_attempts = len(attempts)
+    durations = [
+        record["seconds"]
+        for record in duration_records
+    ]
 
-    # متریک‌های کلیدی (KPIs)
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("📊 میانگین نمره", f"{avg_score:.1f}%", f"بالاترین: {max_score:.1f}%")
-    c2.metric("🎯 دقت پاسخ‌گویی", f"{accuracy_pct:.1f}%", f"درست: {total_correct}/{total_questions_answered}")
-    c3.metric("📝 کل آزمون‌ها", f"{total_attempts}")
-    raw_msgs = st.session_state.get("messages", [])
-    chat_count = len(raw_msgs) if isinstance(raw_msgs, (list, tuple)) else 0
-    c4.metric("💬 تعاملات چت", f"{chat_count} پیام")
-    c5.metric("🔥 وضعیت فعالیت", "فعال و پویا")
+    total_duration = sum(durations)
+
+    average_duration = (
+        total_duration / len(durations)
+        if durations else None
+    )
+
+    placement_durations = [
+        record["seconds"]
+        for record in duration_records
+        if record["purpose"] == "تعیین سطح"
+    ]
+
+    learning_durations = [
+        record["seconds"]
+        for record in duration_records
+        if record["purpose"] == "آزمون یادگیری"
+    ]
+
+    # =========================================================
+    # 6. TOP METRIC CARDS
+    # =========================================================
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    with c1:
+        card(
+            "آزمون‌های تکمیل‌شده",
+            str(len(completed)),
+            "تعداد آزمون‌های ثبت‌شده",
+            "📝",
+            "#3B82F6"
+        )
+
+    with c2:
+        card(
+            "میانگین نمرات",
+            f"{average_score:.1f}%"
+            if average_score is not None else "—",
+            "میانگین آزمون‌های دارای نمره",
+            "📊",
+            "#10B981"
+        )
+
+    with c3:
+        card(
+            "درس‌های ارزیابی‌شده",
+            str(len(subjects)),
+            "تعداد درس‌های دارای آزمون",
+            "📚",
+            "#A855F7"
+        )
+
+    with c4:
+        card(
+            "جلسات یادگیری",
+            str(len(chats)),
+            "تعداد جلسات ثبت‌شده",
+            "💬",
+            "#F59E0B"
+        )
+
+    st.markdown("<div style='height:15px'></div>",
+                unsafe_allow_html=True)
+
+    c5, c6, c7 = st.columns(3)
+
+    with c5:
+        card(
+            "میانگین زمان آزمون",
+            format_duration(average_duration),
+            "میانگین مدت آزمون‌های دارای زمان معتبر",
+            "⏱️",
+            "#06B6D4"
+        )
+
+    with c6:
+        card(
+            "مجموع زمان آزمون‌ها",
+            format_duration(total_duration),
+            "مجموع زمان آزمون‌های تکمیل‌شده دارای زمان",
+            "⌛",
+            "#8B5CF6"
+        )
+
+    with c7:
+        card(
+            "آزمون‌های دارای زمان",
+            str(len(duration_records)),
+            f"از {len(completed)} آزمون تکمیل‌شده",
+            "📈",
+            "#F59E0B"
+        )
+
+    st.markdown("<div style='height:15px'></div>",
+                unsafe_allow_html=True)
+
+    # =========================================================
+    # 7. TABS
+    # =========================================================
+
+    tabs = st.tabs([
+        "📊 عملکرد تحصیلی",
+        "🎯 نمرات و پاسخ‌ها",
+        "💡 نقاط قوت و ضعف",
+        "📝 تحلیل آزمون‌ها",
+        "💬 جلسات یادگیری",
+        "🧭 مسیر یادگیری"
+    ])
+
+    # =========================================================
+    # TAB 1 - ACADEMIC PERFORMANCE
+    # =========================================================
+
+    with tabs[0]:
+
+        section(
+            "تقویم فعالیت‌های یادگیری",
+            "روزهایی که در آن‌ها فعالیت آموزشی ثبت شده مشخص هستند؛ برای دیدن جزئیات، روی روز موردنظر کلیک کنید."
+        )
+
+        import calendar
+        from datetime import date, datetime
+
+        # گردآوری فعالیت‌ها از آزمون‌ها، جلسات گفت‌وگو و رویدادهای یادگیری
+        activity_records = []
+
+        def add_activity(record, activity_type, date_fields, title_fields, detail_fields):
+            if not isinstance(record, dict):
+                return
+
+            raw_date = next(
+                (record.get(field) for field in date_fields if record.get(field)),
+                None
+            )
+            if raw_date is None:
+                return
+
+            parsed_date = pd.to_datetime(raw_date, errors="coerce", utc=True)
+            if pd.isna(parsed_date):
+                return
+
+            activity_title = next(
+                (record.get(field) for field in title_fields if record.get(field)),
+                None
+            ) or activity_type
+
+            activity_detail = next(
+                (record.get(field) for field in detail_fields if record.get(field)),
+                None
+            )
+
+            activity_records.append({
+                "date": parsed_date.date(),
+                "type": activity_type,
+                "title": str(activity_title),
+                "detail": str(activity_detail) if activity_detail else "",
+                "raw": record,
+            })
+
+        for attempt in attempts:
+            add_activity(
+                attempt,
+                "آزمون",
+                ("submitted_at", "completed_at", "started_at", "created_at"),
+                ("title", "subject", "name"),
+                ("status", "score", "score_percent")
+            )
+
+        for chat in chats:
+            add_activity(
+                chat,
+                "جلسه یادگیری",
+                ("updated_at", "last_message_at", "created_at", "started_at"),
+                ("title", "subject", "name"),
+                ("summary", "description")
+            )
+
+        for event in events:
+            add_activity(
+                event,
+                "رویداد آموزشی",
+                ("created_at", "occurred_at", "timestamp", "event_time", "updated_at"),
+                ("topic", "subject", "kind", "title"),
+                ("description", "kind", "topic")
+            )
+
+        if not activity_records:
+            empty_state("هنوز فعالیتی با تاریخ معتبر برای نمایش در تقویم ثبت نشده است.")
+        else:
+            activity_by_date = {}
+            for activity in activity_records:
+                activity_by_date.setdefault(activity["date"], []).append(activity)
+
+            today = date.today()
+            month_state_key = f"academic_calendar_month_{user['id']}"
+            selected_state_key = f"academic_calendar_selected_{user['id']}"
+
+            if selected_state_key not in st.session_state:
+                st.session_state[selected_state_key] = (
+                    today if today in activity_by_date else max(activity_by_date)
+                )
+
+            initial_selected_date = st.session_state[selected_state_key]
+            if month_state_key not in st.session_state:
+                st.session_state[month_state_key] = (
+                    initial_selected_date.year,
+                    initial_selected_date.month
+                )
+
+            current_year, current_month = st.session_state[month_state_key]
+
+            nav_prev, nav_title, nav_next = st.columns([1, 4, 1])
+
+            with nav_prev:
+                if st.button("ماه قبل", key=f"academic_prev_{user['id']}", use_container_width=True):
+                    if current_month == 1:
+                        target_month = (current_year - 1, 12)
+                    else:
+                        target_month = (current_year, current_month - 1)
+                    st.session_state[month_state_key] = target_month
+                    st.session_state[selected_state_key] = None
+                    st.rerun()
+
+            with nav_title:
+                month_names = [
+                    "ژانویه", "فوریه", "مارس", "آوریل", "مه", "ژوئن",
+                    "ژوئیه", "اوت", "سپتامبر", "اکتبر", "نوامبر", "دسامبر"
+                ]
+                st.markdown(
+                    f"<div style='text-align:center;font-size:18px;font-weight:750;padding:7px 0'>"
+                    f"{month_names[current_month - 1]} {current_year}</div>",
+                    unsafe_allow_html=True
+                )
+
+            with nav_next:
+                if st.button("ماه بعد", key=f"academic_next_{user['id']}", use_container_width=True):
+                    if current_month == 12:
+                        target_month = (current_year + 1, 1)
+                    else:
+                        target_month = (current_year, current_month + 1)
+                    st.session_state[month_state_key] = target_month
+                    st.session_state[selected_state_key] = None
+                    st.rerun()
+
+            st.caption("تقویم بر اساس تاریخ میلادی داده‌های ذخیره‌شده نمایش داده می‌شود. نقطه سبز نشان‌دهنده وجود فعالیت در آن روز است.")
+
+            weekday_names = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه"]
+            weekday_cols = st.columns(7)
+            for col, weekday in zip(weekday_cols, weekday_names):
+                col.markdown(
+                    f"<div style='text-align:center;font-weight:700;padding:5px 0'>{weekday}</div>",
+                    unsafe_allow_html=True
+                )
+
+            cal = calendar.Calendar(firstweekday=5)  # Saturday
+            weeks = cal.monthdayscalendar(current_year, current_month)
+
+            for week_index, week in enumerate(weeks):
+                day_cols = st.columns(7)
+                for col, day_number in zip(day_cols, week):
+                    with col:
+                        if day_number == 0:
+                            st.markdown("<div style='height:38px'></div>", unsafe_allow_html=True)
+                            continue
+
+                        this_date = date(current_year, current_month, day_number)
+                        has_activity = this_date in activity_by_date
+                        is_selected = st.session_state[selected_state_key] == this_date
+                        label = f"● {day_number}" if has_activity else str(day_number)
+
+                        if st.button(
+                            label,
+                            key=f"academic_day_{user['id']}_{current_year}_{current_month}_{day_number}",
+                            type="primary" if is_selected else ("secondary" if has_activity else "tertiary"),
+                            use_container_width=True
+                        ):
+                            st.session_state[selected_state_key] = this_date
+                            st.rerun()
+
+            selected_date = st.session_state[selected_state_key]
+            selected_activities = activity_by_date.get(selected_date, []) if selected_date else []
+
+            st.divider()
+            if selected_date:
+                section(
+                    f"جزئیات فعالیت‌های روز {selected_date.strftime('%Y-%m-%d')}",
+                    f"{len(selected_activities)} فعالیت ثبت‌شده"
+                )
+            else:
+                section("جزئیات فعالیت روزانه", "برای مشاهده گزارش، یکی از روزهای تقویم را انتخاب کنید.")
+
+            if not selected_activities:
+                st.info("برای این روز فعالیتی ثبت نشده است. روزهای دارای نقطه در تقویم، فعالیت ثبت‌شده دارند.")
+            else:
+                for activity_index, activity in enumerate(selected_activities, 1):
+                    with st.container(border=True):
+                        st.markdown(f"**{activity_index}. {activity['type']} — {activity['title']}**")
+                        if activity["detail"]:
+                            st.caption(activity["detail"])
+
+                        raw = activity["raw"]
+                        if activity["type"] == "آزمون":
+                            score = get_score(raw)
+                            if score is not None:
+                                st.metric("نمره آزمون", f"{score:.1f}%")
+                            st.caption(f"وضعیت: {raw.get('status') or 'ثبت‌نشده'}")
+                        elif activity["type"] == "جلسه یادگیری":
+                            thread_id = raw.get("thread_id")
+                            if thread_id:
+                                st.caption(f"شناسه جلسه: {thread_id}")
+                            if raw.get("created_at"):
+                                st.caption(f"زمان ایجاد: {format_date(raw.get('created_at'))}")
+                        else:
+                            if raw.get("kind"):
+                                st.caption(f"نوع رویداد: {raw.get('kind')}")
+                            if raw.get("subject"):
+                                st.caption(f"درس: {raw.get('subject')}")
+                            if raw.get("topic"):
+                                st.caption(f"موضوع: {raw.get('topic')}")
+
+        st.divider()
+
+        section(
+            "ترکیب آزمون‌های انجام‌شده",
+            "توزیع آزمون‌ها بر اساس هدف ارزیابی"
+        )
+
+        purpose_counts = {
+            "تعیین سطح": 0,
+            "آزمون یادگیری": 0,
+            "سایر آزمون‌ها": 0,
+        }
+
+        for item in completed:
+            purpose_counts[get_purpose(item)] += 1
+
+        purpose_df = pd.DataFrame([
+            {"نوع آزمون": name, "تعداد": count}
+            for name, count in purpose_counts.items()
+            if count > 0
+        ])
+
+        if purpose_df.empty:
+            empty_state(
+                "اطلاعاتی برای نمایش ترکیب آزمون‌ها ثبت نشده است."
+            )
+        else:
+            purpose_total = int(purpose_df["تعداد"].sum())
+
+            fig = go.Figure(
+                data=[
+                    go.Pie(
+                        labels=purpose_df["نوع آزمون"],
+                        values=purpose_df["تعداد"],
+                        hole=0.58,
+                        sort=False,
+                        textinfo="percent",
+                        textposition="inside",
+                        hovertemplate=(
+                            "%{label}<br>"
+                            "تعداد: %{value}<br>"
+                            "سهم: %{percent}"
+                            "<extra></extra>"
+                        ),
+                    )
+                ]
+            )
+
+            fig.update_layout(
+                height=350,
+                showlegend=True,
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=-0.12,
+                    xanchor="center",
+                    x=0.5,
+                ),
+                margin=dict(l=20, r=20, t=25, b=55),
+                paper_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Vazirmatn, Tahoma", size=12),
+                annotations=[
+                    dict(
+                        text=(
+                            f"<b>{purpose_total}</b>"
+                            "<br><span style='font-size:11px'>آزمون</span>"
+                        ),
+                        x=0.5,
+                        y=0.5,
+                        showarrow=False,
+                        font=dict(size=19),
+                    )
+                ],
+            )
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True,
+                key="assessment_purpose_distribution",
+            )
+
+        # -----------------------------------------------------
+        # ASSESSMENT DURATION ANALYSIS
+        # -----------------------------------------------------
+
+        st.divider()
+
+        section(
+            "تحلیل زمان آزمون‌ها",
+            "مقایسه مدت زمانی که برای تکمیل آزمون‌ها صرف شده است"
+        )
+
+        if not duration_records:
+            empty_state(
+                "برای آزمون‌های تکمیل‌شده، اطلاعات زمانی معتبری ثبت نشده است."
+            )
+        else:
+            time_col1, time_col2, time_col3 = st.columns(3)
+
+            time_col1.metric(
+                "کل زمان آزمون‌ها",
+                format_duration(total_duration)
+            )
+
+            time_col2.metric(
+                "میانگین زمان هر آزمون",
+                format_duration(average_duration)
+            )
+
+            time_col3.metric(
+                "طولانی‌ترین آزمون",
+                format_duration(max(durations))
+            )
+
+            st.markdown("#### مقایسه مدت آزمون‌ها")
+
+            duration_df = pd.DataFrame([
+                {
+                    "عنوان آزمون": record["title"],
+                    "مدت (دقیقه)": round(
+                        record["seconds"] / 60, 2
+                    ),
+                    "نوع آزمون": record["purpose"],
+                    "درس": record["subject"],
+                    "تاریخ": format_date(record["date"]),
+                }
+                for record in duration_records
+            ])
+
+            fig = px.bar(
+                duration_df,
+                x="عنوان آزمون",
+                y="مدت (دقیقه)",
+                color="نوع آزمون",
+                hover_data=["درس", "تاریخ"],
+                barmode="group",
+            )
+
+            fig.update_layout(
+                xaxis_title="آزمون",
+                yaxis_title="مدت (دقیقه)",
+            )
+
+            fig.update_traces(
+                hovertemplate=(
+                    "%{x}<br>"
+                    "مدت: %{y:.2f} دقیقه"
+                    "<extra></extra>"
+                )
+            )
+
+            st.plotly_chart(
+                chart_layout(fig, 380),
+                use_container_width=True,
+                key="assessment_duration_chart",
+            )
+
+            st.markdown("#### مجموع زمان بر اساس نوع آزمون")
+
+            purpose_duration = []
+
+            for purpose_name, values in [
+                ("تعیین سطح", placement_durations),
+                ("آزمون یادگیری", learning_durations),
+            ]:
+                if values:
+                    purpose_duration.append({
+                        "نوع آزمون": purpose_name,
+                        "مجموع زمان (دقیقه)": round(
+                            sum(values) / 60, 2
+                        ),
+                    })
+
+            if purpose_duration:
+                purpose_time_df = pd.DataFrame(
+                    purpose_duration
+                )
+
+                fig = px.bar(
+                    purpose_time_df,
+                    x="نوع آزمون",
+                    y="مجموع زمان (دقیقه)",
+                    text_auto=".1f",
+                )
+
+                fig.update_traces(textposition="outside")
+
+                st.plotly_chart(
+                    chart_layout(fig, 300),
+                    use_container_width=True,
+                    key="assessment_duration_by_purpose",
+                )
+
+        # -----------------------------------------------------
+        # ASSESSMENT HISTORY
+        # -----------------------------------------------------
+
+        st.divider()
+
+        section("سوابق آزمون")
+
+        if not completed:
+            empty_state(
+                "هنوز آزمون تکمیل‌شده‌ای برای نمایش سوابق وجود ندارد."
+            )
+        else:
+            for index, item in enumerate(completed, 1):
+
+                score = get_score(item)
+
+                title = (
+                    item.get("title")
+                    or item.get("subject")
+                    or f"آزمون {index}"
+                )
+
+                date_label = format_date(
+                    item.get("submitted_at")
+                    or item.get("started_at")
+                )
+
+                duration_label = format_duration(
+                    get_duration_seconds(item)
+                )
+
+                with st.expander(
+                    f"📝 {title} | {date_label} | "
+                    f"مدت: {duration_label} | "
+                    f"نمره: {_dashboard_percent(score)}",
+                    expanded=False,
+                ):
+                    c1, c2, c3, c4 = st.columns(4)
+
+                    c1.metric(
+                        "درس",
+                        item.get("subject") or "نامشخص"
+                    )
+
+                    c2.metric(
+                        "موضوع",
+                        item.get("topic") or "نامشخص"
+                    )
+
+                    c3.metric(
+                        "نمره",
+                        _dashboard_percent(score)
+                    )
+
+                    c4.metric(
+                        "مدت آزمون",
+                        duration_label
+                    )
+
+                    st.caption(f"تاریخ ثبت: {date_label}")
+
+                    st.caption(
+                        f"نوع ارزیابی: {get_purpose(item)}"
+                    )
+
+    # =========================================================
+    # TAB 2 - SCORES & ANSWERS
+    # =========================================================
+
+    with tabs[1]:
+
+        # -----------------------------------------------------
+        # ANSWER ANALYSIS BY SUBJECT
+        # -----------------------------------------------------
+
+        section(
+            "تحلیل پاسخ‌های آزمون",
+            "تجمیع پاسخ‌های صحیح و نادرست تمام تلاش‌های آزمون، به تفکیک درس"
+        )
+
+        # ساختار داده:
+        # assessment_attempts.result -> question_results -> is_correct
+        # نام درس از subject که از اتصال assessment_attempts به assessments
+        # در backend.get_dashboard_data برگردانده می‌شود، خوانده می‌شود.
+        subject_answer_stats = {}
+
+        for attempt in completed:
+            subject_name = str(
+                attempt.get("subject") or "درس نامشخص"
+            ).strip() or "درس نامشخص"
+
+            stats = subject_answer_stats.setdefault(
+                subject_name,
+                {"صحیح": 0, "نادرست": 0, "نامشخص": 0}
+            )
+
+            result_data = attempt.get("result") or {}
+            question_results = result_data.get("question_results") or []
+
+            if isinstance(question_results, dict):
+                question_results = list(question_results.values())
+
+            if not isinstance(question_results, list):
+                continue
+
+            for question_result in question_results:
+                if not isinstance(question_result, dict):
+                    stats["نامشخص"] += 1
+                    continue
+
+                # is_correct در JSON نتیجه ارزیابی، مقدار مرجع است.
+                # از "or" استفاده نمی‌کنیم؛ چون False یک مقدار معتبر است.
+                is_correct = question_result.get("is_correct")
+
+                if is_correct is True:
+                    stats["صحیح"] += 1
+                elif is_correct is False:
+                    stats["نادرست"] += 1
+                else:
+                    stats["نامشخص"] += 1
+
+        if subject_answer_stats:
+            answer_rows = [
+                {
+                    "درس": subject,
+                    "پاسخ صحیح": values["صحیح"],
+                    "پاسخ نادرست": values["نادرست"],
+                    "نامشخص": values["نامشخص"],
+                    "مجموع پاسخ‌های مشخص": values["صحیح"] + values["نادرست"],
+                }
+                for subject, values in subject_answer_stats.items()
+            ]
+
+            answer_df = pd.DataFrame(answer_rows).sort_values(
+                "درس"
+            ).reset_index(drop=True)
+
+            # نمودار میله‌ای گروهی؛ هر درس فقط یک‌بار نمایش داده می‌شود.
+            fig = go.Figure()
+
+            fig.add_trace(
+                go.Bar(
+                    name="پاسخ صحیح",
+                    x=answer_df["درس"],
+                    y=answer_df["پاسخ صحیح"],
+                    text=answer_df["پاسخ صحیح"],
+                    textposition="outside",
+                    marker_color="#10B981",
+                    hovertemplate=(
+                        "درس: %{x}<br>"
+                        "پاسخ صحیح: %{y}"
+                        "<extra></extra>"
+                    ),
+                )
+            )
+
+            fig.add_trace(
+                go.Bar(
+                    name="پاسخ نادرست",
+                    x=answer_df["درس"],
+                    y=answer_df["پاسخ نادرست"],
+                    text=answer_df["پاسخ نادرست"],
+                    textposition="outside",
+                    marker_color="#EF4444",
+                    hovertemplate=(
+                        "درس: %{x}<br>"
+                        "پاسخ نادرست: %{y}"
+                        "<extra></extra>"
+                    ),
+                )
+            )
+
+            fig.update_layout(
+                barmode="group",
+                height=390,
+                margin=dict(l=15, r=15, t=25, b=80),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Tahoma"),
+                xaxis_title="درس",
+                yaxis_title="تعداد پاسخ‌ها",
+                legend_title_text="وضعیت پاسخ",
+            )
+            fig.update_xaxes(tickangle=-25)
+            fig.update_yaxes(rangemode="tozero", dtick=1)
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True,
+                key="answer_status_by_subject",
+            )
+
+            unknown_total = int(answer_df["نامشخص"].sum())
+            if unknown_total:
+                st.info(
+                    f"تعداد پاسخ‌هایی که وضعیت صحیح یا نادرست آن‌ها مشخص نیست: "
+                    f"{unknown_total}. این پاسخ‌ها در دو ستون نمودار محاسبه نشده‌اند."
+                )
+
+            st.dataframe(
+                answer_df,
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            empty_state(
+                "اطلاعات پاسخ‌های آزمون در نتایج آزمون‌های تکمیل‌شده در دسترس نیست."
+            )
+
+        st.divider()
+
+        # -----------------------------------------------------
+        # AVERAGE SCORE BY SUBJECT
+        # -----------------------------------------------------
+
+        section(
+            "مقایسه نمرات آزمون‌ها",
+            "میانگین نمره آزمون‌های تکمیل‌شده برای هر درس"
+        )
+
+        subject_scores = []
+
+        for item in completed:
+            score = get_score(item)
+
+            if score is not None:
+                subject_scores.append({
+                    "درس": item.get("subject") or "درس نامشخص",
+                    "نمره": score,
+                    "آزمون": item.get("title") or "بدون عنوان"
+                })
+
+        if subject_scores:
+            df = pd.DataFrame(subject_scores)
+
+            average_by_subject = (
+                df.groupby("درس", as_index=False)
+                .agg(
+                    **{
+                        "میانگین نمره": ("نمره", "mean"),
+                        "تعداد آزمون": ("نمره", "count"),
+                    }
+                )
+            )
+            average_by_subject["میانگین نمره"] = (
+                average_by_subject["میانگین نمره"].round(1)
+            )
+
+            fig = px.bar(
+                average_by_subject,
+                x="درس",
+                y="میانگین نمره",
+                text="میانگین نمره",
+                hover_data=["تعداد آزمون"],
+                labels={
+                    "درس": "درس",
+                    "میانگین نمره": "میانگین نمره (درصد)",
+                    "تعداد آزمون": "تعداد آزمون‌های ثبت‌شده",
+                },
+            )
+
+            fig.update_traces(
+                textposition="outside",
+                cliponaxis=False,
+            )
+            fig.update_layout(
+                showlegend=False,
+                yaxis_title="میانگین نمره (درصد)",
+                xaxis_title="درس",
+            )
+            fig.update_yaxes(rangemode="tozero")
+
+            st.plotly_chart(
+                chart_layout(fig, 360),
+                use_container_width=True,
+                key="average_exam_score_by_subject",
+            )
+
+            st.dataframe(
+                average_by_subject.rename(
+                    columns={
+                        "میانگین نمره": "میانگین نمره (%)",
+                        "تعداد آزمون": "تعداد آزمون‌ها",
+                    }
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            empty_state("هنوز نمره معتبری برای محاسبه میانگین درس‌ها ثبت نشده است.")
+
+    # =========================================================
+    # TAB 3 - STRENGTHS & WEAKNESSES
+    # =========================================================
+
+    with tabs[2]:
+
+        section(
+            "نقاط قوت و زمینه‌های نیازمند تمرین",
+            "تحلیل‌هایی که در نتایج آزمون‌ها ثبت شده‌اند"
+        )
+
+        strength_count = 0
+        weakness_count = 0
+
+        for item in completed:
+            result = item.get("result") or {}
+
+            strength_count += len(result.get("strengths") or [])
+            weakness_count += len(result.get("weaknesses") or [])
+
+        c1, c2 = st.columns(2)
+
+        c1.metric(
+            "موارد ثبت‌شده به‌عنوان نقطه قوت",
+            strength_count
+        )
+
+        c2.metric(
+            "موارد نیازمند تمرین",
+            weakness_count
+        )
+
+        st.divider()
+
+        if not strength_count and not weakness_count:
+            empty_state(
+                "هنوز تحلیل نقاط قوت و ضعف در نتایج آزمون‌ها ثبت نشده است."
+            )
+        else:
+            for item in completed:
+                result = item.get("result") or {}
+
+                strengths = result.get("strengths") or []
+                weaknesses = result.get("weaknesses") or []
+
+                if not strengths and not weaknesses:
+                    continue
+
+                with st.container(border=True):
+                    st.markdown(
+                        f"### {item.get('subject') or 'درس نامشخص'}"
+                    )
+
+                    st.caption(
+                        item.get("topic") or "موضوع نامشخص"
+                    )
+
+                    left, right = st.columns(2)
+
+                    with left:
+                        st.markdown("#### 🟢 نقاط قوت")
+
+                        if strengths:
+                            for value in strengths:
+                                st.success(str(value))
+                        else:
+                            st.caption("موردی ثبت نشده است.")
+
+                    with right:
+                        st.markdown("#### 🟠 نیازمند تمرین")
+
+                        if weaknesses:
+                            for value in weaknesses:
+                                st.warning(str(value))
+                        else:
+                            st.caption("موردی ثبت نشده است.")
+
+    # =========================================================
+    # TAB 4 - QUESTION ANALYSIS
+    # =========================================================
+
+    with tabs[3]:
+
+        # -----------------------------------------------------
+        # ASSESSMENT APPROACH / DIFFICULTY DISTRIBUTION
+        # -----------------------------------------------------
+
+        section(
+            "توزیع سطح آزمون‌ها",
+            "تعداد آزمون‌های ساده، متوسط و سخت؛ بر اساس رویکرد ثبت‌شده در تعریف هر آزمون"
+        )
+
+        approach_labels = {
+            "practical": "ساده",
+            "balanced": "متوسط",
+            "conceptual": "متوسط",
+            "challenging": "سخت",
+        }
+
+        difficulty_order = ["ساده", "متوسط", "سخت"]
+        overall_difficulty = {label: 0 for label in difficulty_order}
+        subject_difficulty = {}
+        unclassified_approaches = {}
+
+        for attempt in completed:
+            definition = attempt.get("definition") or {}
+
+            # در صورت ذخیره‌شدن JSON به شکل رشته، آن را به دیکشنری تبدیل می‌کنیم.
+            if isinstance(definition, str):
+                try:
+                    definition = json.loads(definition)
+                except (TypeError, ValueError):
+                    definition = {}
+
+            if not isinstance(definition, dict):
+                definition = {}
+
+            approach = str(definition.get("approach") or "").strip().lower()
+            difficulty = approach_labels.get(approach)
+
+            if difficulty is None:
+                unclassified_approaches[approach or "ثبت‌نشده"] = (
+                    unclassified_approaches.get(approach or "ثبت‌نشده", 0) + 1
+                )
+                continue
+
+            subject_name = attempt.get("subject") or "درس نامشخص"
+            overall_difficulty[difficulty] += 1
+
+            subject_counts = subject_difficulty.setdefault(
+                subject_name,
+                {label: 0 for label in difficulty_order}
+            )
+            subject_counts[difficulty] += 1
+
+        total_classified = sum(overall_difficulty.values())
+
+        if total_classified == 0:
+            empty_state(
+                "برای آزمون‌های تکمیل‌شده، مقدار approach در ستون definition ثبت نشده یا قابل شناسایی نیست."
+            )
+        else:
+            difficulty_df = pd.DataFrame([
+                {"سطح آزمون": label, "تعداد": overall_difficulty[label]}
+                for label in difficulty_order
+            ])
+
+            pie_col, summary_col = st.columns([1.5, 1])
+
+            with pie_col:
+                fig = go.Figure(
+                    data=[
+                        go.Pie(
+                            labels=difficulty_df["سطح آزمون"],
+                            values=difficulty_df["تعداد"],
+                            hole=0.55,
+                            sort=False,
+                            textinfo="label+percent",
+                            hovertemplate=(
+                                "%{label}<br>"
+                                "تعداد آزمون: %{value}<br>"
+                                "سهم: %{percent}"
+                                "<extra></extra>"
+                            ),
+                        )
+                    ]
+                )
+                fig.update_layout(
+                    height=350,
+                    margin=dict(l=15, r=15, t=25, b=25),
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    font=dict(family="Vazirmatn, Tahoma", size=12),
+                    showlegend=True,
+                    legend=dict(orientation="h", yanchor="bottom", y=-0.08,
+                                xanchor="center", x=0.5),
+                    annotations=[
+                        dict(
+                            text=f"<b>{total_classified}</b><br><span style='font-size:11px'>آزمون</span>",
+                            x=0.5, y=0.5, showarrow=False,
+                            font=dict(size=19),
+                        )
+                    ],
+                )
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True,
+                    key="overall_assessment_difficulty_pie",
+                )
+
+            with summary_col:
+                st.markdown("#### خلاصه آزمون‌ها")
+                for label in difficulty_order:
+                    count = overall_difficulty[label]
+                    percentage = count / total_classified * 100
+                    st.metric(label, count, f"{percentage:.1f}٪ از آزمون‌های طبقه‌بندی‌شده")
+                st.caption(f"مجموع آزمون‌های طبقه‌بندی‌شده: {total_classified}")
+
+            st.divider()
+
+            section(
+                "سطح آزمون‌ها به تفکیک درس",
+                "مقایسه تعداد آزمون‌های ساده، متوسط و سخت در هر درس"
+            )
+
+            if subject_difficulty:
+                subject_difficulty_df = pd.DataFrame([
+                    {
+                        "درس": subject,
+                        "ساده": counts["ساده"],
+                        "متوسط": counts["متوسط"],
+                        "سخت": counts["سخت"],
+                    }
+                    for subject, counts in subject_difficulty.items()
+                ])
+
+                fig = go.Figure()
+                for label in difficulty_order:
+                    fig.add_trace(
+                        go.Bar(
+                            name=label,
+                            x=subject_difficulty_df["درس"],
+                            y=subject_difficulty_df[label],
+                            text=subject_difficulty_df[label],
+                            textposition="outside",
+                            hovertemplate=(
+                                "درس: %{x}<br>"
+                                f"سطح: {label}<br>"
+                                "تعداد آزمون: %{y}"
+                                "<extra></extra>"
+                            ),
+                        )
+                    )
+
+                fig.update_layout(
+                    barmode="group",
+                    height=400,
+                    margin=dict(l=15, r=15, t=25, b=75),
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    font=dict(family="Vazirmatn, Tahoma", size=12),
+                    xaxis_title="درس",
+                    yaxis_title="تعداد آزمون‌ها",
+                    legend_title_text="سطح آزمون",
+                )
+                fig.update_xaxes(tickangle=-25, showgrid=False)
+                fig.update_yaxes(rangemode="tozero", dtick=1,
+                                 gridcolor="rgba(128,128,128,.15)")
+
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True,
+                    key="assessment_difficulty_by_subject",
+                )
+            else:
+                empty_state("برای درس‌ها، سطح آزمون قابل طبقه‌بندی ثبت نشده است.")
+
+        if unclassified_approaches:
+            unknown_total = sum(unclassified_approaches.values())
+            st.info(
+                f"{unknown_total} آزمون به دلیل مقدار نامشخص یا پشتیبانی‌نشده در approach "
+                "در نمودارها محاسبه نشده است. "
+                f"جزئیات مقادیر: {unclassified_approaches}"
+            )
+
+        st.divider()
+
+        # -----------------------------------------------------
+        # DETAILED QUESTION ANALYSIS
+        # -----------------------------------------------------
+
+        section(
+            "تحلیل جزئی پاسخ‌ها",
+            "برای مشاهده جزئیات هر سؤال، ابتدا آزمون و سپس سؤال موردنظر را باز کنید."
+        )
+
+        if not completed:
+            empty_state()
+        else:
+            for item_index, item in enumerate(completed, 1):
+
+                result = item.get("result") or {}
+                questions = result.get("question_results") or []
+
+                exam_title = (
+                    item.get("title")
+                    or item.get("subject")
+                    or f"آزمون {item_index}"
+                )
+                exam_topic = item.get("topic") or "موضوع نامشخص"
+
+                # هر آزمون در ابتدا بسته است.
+                with st.expander(
+                    f"📚 {exam_title} — {exam_topic}",
+                    expanded=False
+                ):
+
+                    if not questions:
+                        st.info(
+                            "جزئیات سؤال‌های این آزمون ثبت نشده است."
+                        )
+                        continue
+
+                    definition = item.get("definition") or {}
+                    definition_questions = definition.get("questions") or []
+
+                    question_defs = {
+                        str(q.get("id")): q
+                        for q in definition_questions
+                        if isinstance(q, dict) and q.get("id") is not None
+                    }
+
+                    submitted_answers = item.get("answers") or []
+                    answer_by_question = {
+                        str(answer.get("question_id")): answer
+                        for answer in submitted_answers
+                        if isinstance(answer, dict)
+                        and answer.get("question_id") is not None
+                    }
+
+                    correct_count = sum(
+                        1 for q in questions
+                        if q.get("is_correct", q.get("correct")) is True
+                    )
+                    st.caption(
+                        f"تعداد سؤال‌ها: {len(questions)}  |  "
+                        f"پاسخ صحیح: {correct_count}  |  "
+                        f"پاسخ نادرست: "
+                        f"{sum(1 for q in questions if q.get('is_correct', q.get('correct')) is False)}"
+                    )
+                    st.divider()
+
+                    # هر سؤال یک آکاردئون مستقل و در ابتدا بسته است.
+                    for question_index, question in enumerate(questions, 1):
+
+                        question_id = question.get("question_id")
+                        qdef = question_defs.get(str(question_id), {})
+
+                        prompt = (
+                            question.get("question")
+                            or question.get("question_text")
+                            or qdef.get("prompt")
+                            or f"سؤال {question_index}"
+                        )
+
+                        status = question.get(
+                            "is_correct",
+                            question.get("correct")
+                        )
+
+                        if status is True:
+                            status_label = "✅ صحیح"
+                        elif status is False:
+                            status_label = "❌ نادرست"
+                        else:
+                            status_label = "⚪ نامشخص"
+
+                        answer = answer_by_question.get(
+                            str(question_id), {}
+                        )
+
+                        submitted_text = (
+                            answer.get("answer_text")
+                            or answer.get("code")
+                            or question.get("user_answer")
+                            or question.get("submitted_answer")
+                        )
+
+                        options = qdef.get("options") or question.get("options") or []
+
+                        selected_option_id = (
+                            answer.get("selected_option_id")
+                            or question.get("selected_option_id")
+                        )
+
+                        if not submitted_text and selected_option_id is not None:
+                            selected_option = next(
+                                (
+                                    option for option in options
+                                    if isinstance(option, dict)
+                                    and str(option.get("id")) == str(selected_option_id)
+                                ),
+                                None
+                            )
+                            if selected_option:
+                                submitted_text = selected_option.get("text") or selected_option.get("label")
+
+                        if submitted_text is None or submitted_text == "":
+                            submitted_text = "پاسخی ثبت نشده است."
+
+                        # پاسخ صحیح ممکن است در نتیجه ارزیابی یا تعریف سؤال ذخیره شده باشد.
+                        correct_text = (
+                            question.get("correct_answer")
+                            or question.get("expected_answer")
+                            or question.get("answer_key")
+                            or qdef.get("correct_answer")
+                            or qdef.get("expected_answer")
+                            or qdef.get("answer_key")
+                        )
+
+                        correct_option_id = (
+                            question.get("correct_option_id")
+                            or qdef.get("correct_option_id")
+                        )
+
+                        if correct_text is None and options:
+                            correct_option = next(
+                                (
+                                    option for option in options
+                                    if isinstance(option, dict)
+                                    and (
+                                        option.get("is_correct") is True
+                                        or option.get("correct") is True
+                                        or (
+                                            correct_option_id is not None
+                                            and str(option.get("id")) == str(correct_option_id)
+                                        )
+                                    )
+                                ),
+                                None
+                            )
+                            if correct_option:
+                                correct_text = (
+                                    correct_option.get("text")
+                                    or correct_option.get("label")
+                                )
+
+                        explanation = (
+                            question.get("explanation")
+                            or question.get("feedback")
+                            or question.get("evaluation_feedback")
+                            or qdef.get("explanation")
+                            or qdef.get("feedback")
+                        )
+
+                        # عنوان سؤال؛ با کلیک باز و با کلیک مجدد بسته می‌شود.
+                        with st.expander(
+                            f"سؤال {question_index} | {status_label} | "
+                            f"{str(prompt).replace(chr(10), ' ')[:100]}",
+                            expanded=False
+                        ):
+                            st.markdown("#### متن سؤال")
+                            st.write(prompt)
+
+                            st.divider()
+                            st.markdown("#### پاسخ ثبت‌شده شما")
+                            if status is True:
+                                st.success(str(submitted_text))
+                            elif status is False:
+                                st.error(str(submitted_text))
+                            else:
+                                st.info(str(submitted_text))
+
+                            st.divider()
+                            st.markdown("#### پاسخ صحیح")
+                            if correct_text is not None:
+                                st.success(str(correct_text))
+                            else:
+                                st.warning(
+                                    "پاسخ صحیح جداگانه در داده‌های این سؤال ذخیره نشده است."
+                                )
+
+                            st.divider()
+                            st.markdown("#### توضیح پاسخ و بازخورد ارزیابی")
+                            if explanation:
+                                st.info(str(explanation))
+                            else:
+                                st.caption(
+                                    "توضیح یا بازخوردی برای این سؤال ثبت نشده است."
+                                )
+
+    # =========================================================
+    # TAB 5 - LEARNING SESSIONS
+    # =========================================================
+
+    with tabs[4]:
+
+        section(
+            "فعالیت در جلسات یادگیری",
+            "گزارش جلسات گفت‌وگو و رویدادهای آموزشی"
+        )
+
+        if not chats:
+            empty_state("هنوز جلسه یادگیری ثبت نشده است.")
+        else:
+            event_counts = {}
+
+            for event in events:
+                key = str(event.get("thread_id") or "")
+                event_counts[key] = event_counts.get(key, 0) + 1
+
+            c1, c2 = st.columns(2)
+
+            c1.metric("تعداد جلسات", len(chats))
+            c2.metric("رویدادهای یادگیری", len(events))
+
+            st.divider()
+            section("فهرست جلسات")
+
+            for chat in chats:
+                thread_id = str(chat.get("thread_id") or "")
+                count = event_counts.get(thread_id, 0)
+
+                with st.container(border=True):
+                    st.markdown(
+                        f"**💬 {chat.get('title') or 'گفتگوی جدید'}**"
+                    )
+
+                    a, b = st.columns(2)
+
+                    a.caption(
+                        f"آخرین فعالیت: "
+                        f"{format_date(chat.get('updated_at'))}"
+                    )
+
+                    b.caption(f"رویدادهای یادگیری: {count}")
+
+                    st.progress(
+                        min(count / 10, 1.0),
+                        text=f"{count} رویداد ثبت‌شده"
+                    )
+
+            if not events:
+                st.caption(
+                    "برای این جلسات رویداد یادگیری ثبت نشده است."
+                )
+
+    # =========================================================
+    # TAB 6 - LEARNING JOURNEY
+    # =========================================================
+
+    with tabs[5]:
+
+        section(
+            "مسیر یادگیری",
+            "تاریخچه رویدادهای آموزشی و تغییرات ثبت‌شده"
+        )
+
+        if not events:
+            empty_state(
+                "هنوز رویدادی در مسیر یادگیری ثبت نشده است."
+            )
+        else:
+            c1, c2 = st.columns(2)
+
+            c1.metric("کل رویدادهای یادگیری", len(events))
+
+            subjects_with_events = {
+                event.get("subject")
+                for event in events
+                if event.get("subject")
+            }
+
+            c2.metric("درس‌های فعال", len(subjects_with_events))
+
+            st.divider()
+
+            event_types = {}
+
+            for event in events:
+                kind = event.get("kind") or "نامشخص"
+                event_types[kind] = event_types.get(kind, 0) + 1
+
+            section("توزیع انواع رویدادها")
+
+            event_df = pd.DataFrame([
+                {"نوع رویداد": key, "تعداد": value}
+                for key, value in event_types.items()
+            ])
+
+            fig = px.bar(
+                event_df,
+                x="نوع رویداد",
+                y="تعداد",
+                text="تعداد"
+            )
+
+            fig.update_traces(textposition="outside")
+
+            st.plotly_chart(
+                chart_layout(fig, 300),
+                use_container_width=True
+            )
+
+            st.divider()
+            section("تاریخچه یادگیری")
+
+            grouped = {}
+
+            for event in events:
+                subject = (
+                    event.get("subject")
+                    or "موضوع نامشخص"
+                )
+
+                grouped.setdefault(subject, []).append(event)
+
+            for subject, rows in grouped.items():
+                with st.expander(
+                    f"📚 {subject} — {len(rows)} رویداد",
+                    expanded=True
+                ):
+                    for event in rows:
+                        topic = (
+                            event.get("topic")
+                            or "بدون موضوع مشخص"
+                        )
+
+                        kind = event.get("kind") or "رویداد"
+                        details = []
+
+                        if event.get("correct") is not None:
+                            details.append(
+                                "پاسخ صحیح"
+                                if event["correct"]
+                                else "پاسخ نادرست"
+                            )
+
+                        if event.get("difficulty"):
+                            details.append(
+                                f"دشواری: {event['difficulty']}"
+                            )
+
+                        if event.get("mastery_after") is not None:
+                            details.append(
+                                f"Mastery ثبت‌شده: "
+                                f"{event['mastery_after']}"
+                            )
+
+                        detail_text = (
+                            " · ".join(details)
+                            if details
+                            else "جزئیات اضافی ثبت نشده"
+                        )
+
+                        st.markdown(
+                            f"""
+                            <div class="dashboard-question">
+                                <strong>{topic}</strong>
+                                <div class="dashboard-subtitle">
+                                    {kind} · {format_date(event.get('created_at'))}
+                                </div>
+                                <div class="dashboard-subtitle">
+                                    {detail_text}
+                                </div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True
+                        )
+
+            st.caption(
+                "این گزارش رویدادهای ثبت‌شده را نمایش می‌دهد. "
+                "تعداد رویدادها به‌تنهایی معیار تسلط نیست."
+            )
+
+    # =========================================================
+    # 8. FOOTER
+    # =========================================================
 
     st.divider()
 
-    # زبانه‌ها (Tabs) اصلی داشبورد
-    tab1, tab2, tab3, tab4 = st.tabs(["📈 روند پیشرفت و نمرات", "🎯 تحلیل صحت و ریزپاسخ‌ها", "💡 نقاط قوت و ضعف", "📚 جلسات و رویدادها"])
+    left, right = st.columns([3, 1])
 
-    # ============ TAB 1: روند پیشرفت ============
-    with tab1:
-        col_l, col_r = st.columns([1.5, 1])
-        with col_l:
-            st.subheader("📈 روند تغییرات نمرات آزمون‌ها در طول زمان")
-            if trend_data:
-                df_trend = pd.DataFrame(trend_data).sort_values("date")
-                fig = px.line(df_trend, x="date", y="score", markers=True, title="تاریخچه نمرات")
-                fig.update_traces(
-                    line=dict(color="#3B82F6", width=2.5), 
-                    marker=dict(size=8, color="#1D4ED8"),
-                    hovertemplate="<b>تاریخ:</b> %{x|%Y-%m-%d %H:%M}<br><b>نمره:</b> %{y:.1f}%<extra></extra>"
-                )
-                fig.update_layout(height=360, margin=dict(t=30, b=10, l=10, r=10), yaxis=dict(range=[0, 105]), xaxis_title=None, yaxis_title="درصد نمره")
-                st.plotly_chart(fig, use_container_width=True)
-            else:
-                st.info("هنوز داده‌ای برای نمایش روند نمرات ثبت نشده است.")
+    with left:
+        st.caption("Adapta · Learning Analytics Dashboard")
 
-        with col_r:
-            st.subheader("📊 توزیع عملکرد کلی")
-            incorrect_count = total_questions_answered - total_correct
-            if total_questions_answered > 0:
-                fig_pie = px.pie(
-                    names=["پاسخ‌های صحیح", "پاسخ‌های نیازمند مرور"],
-                    values=[total_correct, incorrect_count],
-                    hole=0.4,
-                    color_discrete_sequence=["#10B981", "#EF4444"]
-                )
-                fig_pie.update_layout(height=360, margin=dict(t=30, b=10, l=10, r=10))
-                st.plotly_chart(fig_pie, use_container_width=True)
-            else:
-                st.caption("اطلاعات کافی برای رسم نمودار توزیع وجود ندارد.")
-
-    # ============ TAB 2: ریزپاسخ‌ها ============
-    with tab2:
-        st.subheader("🔍 بررسی دقیق سؤالات و بازخورد مربی")
-        if attempts:
-            attempt_options = {f"آزمون {getattr(a, 'id', 'تلاش')} (تاریخ: {str(getattr(a, 'submitted_at', ''))[:19]})": a for a in attempts}
-            selected_label = st.selectbox("انتخاب تلاش آزمون برای مشاهده ریزپاسخ‌ها:", list(attempt_options.keys()))
-            selected_attempt = attempt_options[selected_label]
-
-            res = selected_attempt.result if hasattr(selected_attempt, "result") else (selected_attempt.get("result") if isinstance(selected_attempt, dict) else None)
-            if res:
-                q_results = res.get("question_results", []) if isinstance(res, dict) else getattr(res, "question_results", [])
-                summary_text = res.get("summary", "") if isinstance(res, dict) else getattr(res, "summary", "")
-                
-                if summary_text:
-                    st.info(f"**ارزیابی کلی مربی هوشمند:** {summary_text}")
-
-                st.markdown("#### ریزپرسش‌های آزمون:")
-                for idx, qr in enumerate(q_results, 1):
-                    if isinstance(qr, dict):
-                        qid = qr.get("question_id", f"سؤال {idx}")
-                        earned = qr.get("earned_points", 0)
-                        total = qr.get("total_points", 1)
-                        feedback = qr.get("feedback", "توضیحی ثبت نشده است.")
-                        is_corr = qr.get("is_correct", earned >= total)
-                    else:
-                        qid = getattr(qr, "question_id", f"سؤال {idx}")
-                        earned = getattr(qr, "earned_points", 0)
-                        total = getattr(qr, "total_points", 1)
-                        feedback = getattr(qr, "feedback", "توضیحی ثبت نشده است.")
-                        is_corr = getattr(qr, "is_correct", earned >= total)
-
-                    status_icon = "✅ صحیح" if is_corr else "❌ نادرست"
-                    with st.expander(f"سؤال {idx} ({qid}) — {status_icon} [امتیاز کسب‌شده: {earned} از {total}]"):
-                        st.markdown(f"**بازخورد تخصصی:** {feedback}")
-            else:
-                st.warning("نتیجه‌ای برای این تلاش ثبت نشده است.")
-        else:
-            st.caption("هیچ آزمونی یافت نشد.")
-
-    # ============ TAB 3: نقاط قوت و ضعف ============
-    with tab3:
-        st.subheader("💡 تحلیل هوشمند نقاط قوت و حوزه‌های نیازمند تمرکز")
-        col_s, col_w = st.columns(2)
-        with col_s:
-            st.markdown("#### ✅ نقاط قوت برجسته")
-            if strengths_all:
-                for item in set(strengths_all[:15]):
-                    st.markdown(f"- {item}")
-            else:
-                st.caption("هنوز نقطه قوتی ثبت نشده است.")
-
-        with col_w:
-            st.markdown("#### ⚠️ نیازمند تمرکز و مرور بیشتر")
-            if weaknesses_all:
-                for item in set(weaknesses_all[:15]):
-                    st.markdown(f"- {item}")
-            else:
-                st.caption("موردی ثبت نشده است.")
-
-    # ============ TAB 4: جلسات و رویدادها ============
-    with tab4:
-        st.subheader("📚 سوابق تعاملات چت و لاگ‌های حافظه")
-        st.markdown("تاریخچه پیام‌ها و تعاملات شما با مربی هوشمند:")
-        if isinstance(raw_msgs, (list, tuple)) and raw_msgs:
-            for m in raw_msgs[-15:]:
-                if isinstance(m, dict):
-                    role_label = "کاربر (سیدحسین)" if m.get("role") == "user" else "مربی هوشمند"
-                    st.markdown(f"**{role_label}:** {str(m.get('content', ''))[:200]}...")
-        else:
-            st.caption("هیچ پیامی در سوابق فعال چت یافت نشد.")
-
+    with right:
+        if st.button(
+            "بازگشت به گفتگو",
+            icon=":material/arrow_back:",
+            key="dash_back",
+            use_container_width=True
+        ):
+            st.session_state.view = "chat"
+            st.rerun()
 
 
 
